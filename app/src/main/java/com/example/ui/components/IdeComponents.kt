@@ -1,0 +1,364 @@
+package com.example.ui.components
+
+import android.annotation.SuppressLint
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.theme.DiffAddBg
+import com.example.ui.theme.DiffAddInk
+import com.example.ui.theme.DiffDelBg
+import com.example.ui.theme.DiffDelInk
+import com.example.ui.theme.JetBrainsMonoFontFamily
+
+@Composable
+fun SovereignCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    borderColor: Color = MaterialTheme.colorScheme.outline,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        tonalElevation = 1.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun StatusBeaconPill(
+    label: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(accentColor.copy(alpha = 0.14f))
+            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = accentColor,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+fun DiffPreviewBlock(
+    diffLines: List<String>,
+    modifier: Modifier = Modifier
+) {
+    val hScroll = rememberScrollState()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.background)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+            .horizontalScroll(hScroll)
+            .padding(vertical = 8.dp)
+    ) {
+        diffLines.forEach { line ->
+            val bg = when {
+                line.startsWith("+") -> DiffAddBg
+                line.startsWith("-") -> DiffDelBg
+                else -> Color.Transparent
+            }
+            val fg = when {
+                line.startsWith("+") -> DiffAddInk
+                line.startsWith("-") -> DiffDelInk
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Text(
+                text = line,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = fg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bg)
+                    .padding(horizontal = 10.dp, vertical = 1.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Air-gapped local WebView sandbox for live HTML/CSS/JS preview.
+ * Blocks file:// access, content:// access, and external navigation requests.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun SandboxedWebPreview(
+    htmlContent: String,
+    airGapEnforced: Boolean,
+    onConsoleLog: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AndroidView(
+        modifier = modifier
+            .clip(MaterialTheme.shapes.medium)
+            .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium),
+        factory = { context ->
+            WebView(context).apply {
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    blockNetworkLoads = airGapEnforced
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        // Zero-Trust: block all external navigation inside sandboxed preview
+                        onConsoleLog("[Zero-Trust] Blocked external navigation: ${request?.url}")
+                        return true
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        consoleMessage?.let {
+                            onConsoleLog("[${it.messageLevel()}] ${it.message()} (L${it.lineNumber()})")
+                        }
+                        return true
+                    }
+                }
+                loadDataWithBaseURL("https://aegis.local/", htmlContent, "text/html", "UTF-8", null)
+            }
+        },
+        update = { webView ->
+            webView.settings.blockNetworkLoads = airGapEnforced
+            if (webView.tag != htmlContent) {
+                webView.tag = htmlContent
+                webView.loadDataWithBaseURL("https://aegis.local/", htmlContent, "text/html", "UTF-8", null)
+            }
+        }
+    )
+}
+
+@Composable
+fun NewProjectDialog(
+    onDismiss: () -> Unit,
+    onCreate: (name: String, description: String, templateType: String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var template by remember { mutableStateOf("WEB_APP") }
+    val templates = listOf(
+        "WEB_APP" to "Web App",
+        "KOTLIN_ANDROID" to "Kotlin Core",
+        "PYTHON_AGENT" to "Python",
+        "BLANK" to "Blank"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Sovereign Workspace") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Workspace Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("new_project_name_input")
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Template", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    templates.forEach { (id, label) ->
+                        FilterChip(
+                            selected = template == id,
+                            onClick = { template = id },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (name.isNotBlank()) {
+                        onCreate(name, description, template)
+                        onDismiss()
+                    }
+                },
+                modifier = Modifier.testTag("confirm_new_project_button")
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun NewFileDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String) -> Unit
+) {
+    var path by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Local File") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Relative path inside workspace sandbox (e.g. src/Utils.kt or dashboard.html).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = path,
+                    onValueChange = { path = it },
+                    label = { Text("File Path") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("new_file_path_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (path.isNotBlank()) {
+                        onCreate(path)
+                        onDismiss()
+                    }
+                },
+                modifier = Modifier.testTag("confirm_new_file_button")
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun CreateSnapshotDialog(
+    onDismiss: () -> Unit,
+    onCommit: (String) -> Unit
+) {
+    var message by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Seal Local SHA-256 Snapshot") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Creates a local cryptographic restore point stored exclusively in your device's Room database.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    label = { Text("Commit Message") },
+                    placeholder = { Text("e.g. Hardened CSP & added vault tests") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("snapshot_message_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onCommit(message.ifBlank { "Manual local snapshot" })
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("confirm_snapshot_button")
+            ) {
+                Text("Commit")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

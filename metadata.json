@@ -1,0 +1,6 @@
+{
+  "name": "Aegis IDE",
+  "description": "Sovereign zero-trust local autonomous IDE for Android and Samsung DeX with embedded browser Web IDE server, local LLM bridge, offline autonomous coding agent, and cryptographic audit ledger.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">Aegis IDE</string>
+    <string name="nav_workspace">Workspace</string>
+    <string name="nav_agent">Agent</string>
+    <string name="nav_web_bridge">Web IDE</string>
+    <string name="nav_zero_trust">Zero Trust</string>
+    <string name="status_air_gapped">AIR-GAPPED</string>
+    <string name="status_local_lan">LOCAL LAN ONLY</string>
+    <string name="status_server_online">WEB IDE LIVE</string>
+    <string name="status_server_offline">WEB IDE OFF</string>
+    <string name="action_new_project">New Project</string>
+    <string name="action_new_file">New File</string>
+    <string name="action_save">Save</string>
+    <string name="action_run">Run / Preview</string>
+    <string name="action_snapshot">Commit Snapshot</string>
+    <string name="action_import_file">Import File</string>
+    <string name="action_export_zip">Export Project ZIP</string>
+    <string name="action_rotate_token">Rotate Token</string>
+    <string name="action_kill_switch">Kill Switch</string>
+    <string name="cd_app_emblem">Aegis IDE Sovereign Emblem</string>
+    <string name="cd_hero_banner">Sovereign Zero-Trust Architecture Banner</string>
+    <string name="cd_open_drawer">Toggle file explorer</string>
+    <string name="cd_save_file">Save active file</string>
+    <string name="cd_format_code">Format active file</string>
+    <string name="cd_run_preview">Run live preview or diagnostics</string>
+    <string name="cd_create_file">Create new file</string>
+    <string name="cd_delete_file">Delete file</string>
+    <string name="cd_copy_url">Copy Web IDE URL</string>
+    <string name="cd_copy_token">Copy session token</string>
+    <string name="cd_send_agent_prompt">Run autonomous agent task</string>
+</resources>

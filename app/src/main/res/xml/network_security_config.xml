@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Permits local HTTP access to self-hosted localhost/LAN LLM endpoints (e.g. Ollama / llama.cpp).
+         All outbound traffic is strictly gated by Aegis IDE's Zero-Trust Egress Firewall allowlist. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
