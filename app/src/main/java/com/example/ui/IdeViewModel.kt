@@ -11,6 +11,7 @@ import com.example.data.local.AiOpsPolicyEntity
 import com.example.data.local.AiTraceEventEntity
 import com.example.data.local.BackupExportRecordEntity
 import com.example.data.local.ConnectedPlatformEntity
+import com.example.data.local.CryptoAuditLedgerEntity
 import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.FileSandboxManager
 import com.example.data.local.GitHubAccountEntity
@@ -21,10 +22,12 @@ import com.example.data.local.WorkforceAgentEntity
 import com.example.data.local.WorkspaceFileEntity
 import com.example.data.local.WorkspaceProjectEntity
 import com.example.data.local.WorkspaceSnapshotEntity
+import com.example.data.local.WorkspaceTaskEntity
 import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.ReasoningEffortLevel
 import com.example.data.preferences.SovereignPreferencesRepository
 import com.example.data.preferences.SovereignSettings
+import com.example.data.repository.LedgerVerificationReport
 import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.ai.AgentPatch
 import com.example.engine.ai.AutonomousAgentEngine
@@ -49,6 +52,7 @@ import com.example.engine.integrations.GitHubWorkflowRunInfo
 import com.example.engine.integrations.OpsPipelinePlaybook
 import com.example.engine.integrations.ParsedOpsRun
 import com.example.engine.integrations.PlatformDispatchResult
+import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
 import com.example.engine.telemetry.TraceBackupExportManager
 import com.example.engine.web.EmbeddedWebIdeServer
@@ -164,6 +168,31 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
+
+    val cryptoLedger: StateFlow<List<CryptoAuditLedgerEntity>> = repository.observeCryptoLedger().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    private val _ledgerVerification = MutableStateFlow<LedgerVerificationReport?>(null)
+    val ledgerVerification: StateFlow<LedgerVerificationReport?> = _ledgerVerification.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val projectTasks: StateFlow<List<WorkspaceTaskEntity>> = _selectedProjectId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else repository.observeTasksForProject(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isVaultUnlocked = MutableStateFlow(true)
+    val isVaultUnlocked: StateFlow<Boolean> = _isVaultUnlocked.asStateFlow()
+
+    private val _vaultAuthError = MutableStateFlow<String?>(null)
+    val vaultAuthError: StateFlow<String?> = _vaultAuthError.asStateFlow()
+
+    private val _vaultLockoutUntilMs = MutableStateFlow(0L)
+    val vaultLockoutUntilMs: StateFlow<Long> = _vaultLockoutUntilMs.asStateFlow()
+
+    private var vaultFailedAttempts = 0
 
     private val _pendingAttachments = MutableStateFlow<List<UploadedAttachment>>(emptyList())
     val pendingAttachments: StateFlow<List<UploadedAttachment>> = _pendingAttachments.asStateFlow()
@@ -283,15 +312,19 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val defaultAccountId = repository.ensureEnterpriseSeedData()
             val allAccounts = repository.getAccountsOnce()
             val savedSettings = prefsRepo.getSettingsOnce()
+            if (savedSettings.vaultLockEnabled && savedSettings.vaultPassphraseHash.isNotBlank()) {
+                _isVaultUnlocked.value = false
+            }
             val activeAcc = if (allAccounts.any { it.id == savedSettings.activeAccountId }) savedSettings.activeAccountId else defaultAccountId
             selectAccount(activeAcc)
+            _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
 
             // Strict Zero-Trust: never auto-open network listeners while Master Air-Gap is ON.
             if (!savedSettings.airGapEnforced && !webServerState.value.isRunning) {
                 webServer.start(savedSettings.webServerPort, savedSettings.webServerBindLan)
             }
 
-            // Ensure 6-hour periodic AI trace & transcript backup JobScheduler is active
+            // Ensure 6-hour periodic WorkManager compressed ZIP & transcript backup is active
             TraceBackupExportManager.schedulePeriodicBackup(
                 context = getApplication(),
                 enabled = savedSettings.autoBackupEnabled,
@@ -632,10 +665,124 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createProject(name: String, description: String, templateType: String) {
+        createProject(
+            name = name,
+            description = description,
+            templateType = templateType,
+            category = when (templateType) {
+                "WEB_APP" -> "WEB_APP"
+                "KOTLIN_ANDROID" -> "MOBILE_ANDROID"
+                "PYTHON_AGENT" -> "AI_ML"
+                else -> "GENERAL"
+            },
+            containerProfile = "STRICT_SANDBOX",
+            vibeMode = "PRODUCTION_ENGINEER",
+            tagsCsv = ""
+        )
+    }
+
+    fun createProject(
+        name: String,
+        description: String,
+        templateType: String,
+        category: String,
+        containerProfile: String,
+        vibeMode: String,
+        tagsCsv: String = ""
+    ) {
         viewModelScope.launch {
-            val id = repository.createProject(_selectedAccountId.value, name, description, templateType)
+            val id = repository.createProject(
+                accountId = _selectedAccountId.value,
+                name = name,
+                description = description,
+                templateType = templateType,
+                category = category,
+                containerProfile = containerProfile,
+                vibeMode = vibeMode,
+                tagsCsv = tagsCsv
+            )
             selectProject(id)
-            showMessage("Created project '$name'")
+            showMessage("Provisioned containerized workspace '$name' ($category · $containerProfile)")
+        }
+    }
+
+    fun updateActiveProjectContainer(
+        category: String,
+        containerProfile: String,
+        vibeMode: String,
+        tagsCsv: String
+    ) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            repository.updateProjectContainerConfig(projectId, category, containerProfile, vibeMode, tagsCsv)
+            showMessage("Workspace updated: $category · $containerProfile · ${vibeMode.replace('_', ' ')}")
+        }
+    }
+
+    fun setActiveProjectVibeMode(vibeMode: String) {
+        val project = projects.value.find { it.id == _selectedProjectId.value } ?: return
+        viewModelScope.launch {
+            repository.updateProjectContainerConfig(
+                projectId = project.id,
+                category = project.category,
+                containerProfile = project.containerProfile,
+                vibeMode = vibeMode,
+                tagsCsv = project.tagsCsv
+            )
+            showMessage("Vibe Mode -> ${vibeMode.replace('_', ' ')}")
+        }
+    }
+
+    // --- Containerized Project Tasks & 1-Tap AI Dispatch ---
+    fun upsertProjectTask(
+        title: String,
+        description: String,
+        category: String,
+        priority: String,
+        assignedAgentName: String
+    ) {
+        val projectId = _selectedProjectId.value ?: return
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch {
+            repository.upsertTask(
+                WorkspaceTaskEntity(
+                    accountId = _selectedAccountId.value,
+                    projectId = projectId,
+                    title = cleanTitle,
+                    description = description.trim(),
+                    category = category,
+                    priority = priority,
+                    status = "BACKLOG",
+                    assignedAgentName = assignedAgentName.ifBlank { "Aegis Primary Operator" }
+                )
+            )
+            showMessage("Added isolated task '$cleanTitle'")
+        }
+    }
+
+    fun updateTaskStatus(taskId: Long, status: String) {
+        viewModelScope.launch {
+            repository.updateTaskStatus(taskId, status)
+        }
+    }
+
+    fun deleteProjectTask(taskId: Long) {
+        viewModelScope.launch {
+            repository.deleteTask(taskId)
+            showMessage("Removed workspace task")
+        }
+    }
+
+    fun dispatchTaskToOperator(task: WorkspaceTaskEntity) {
+        viewModelScope.launch {
+            repository.updateTaskStatus(task.id, "IN_PROGRESS")
+            val prompt = buildString {
+                append("Execute workspace task [${task.category} · ${task.priority}]: ${task.title}.")
+                if (task.description.isNotBlank()) append("\nRequirements: ${task.description}")
+                append("\nAssigned Lead: ${task.assignedAgentName}. Implement all required files cleanly inside this project container.")
+            }
+            sendOperatorCommand(prompt)
         }
     }
 
@@ -679,13 +826,15 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val clean = account.copy(
                 enterpriseAccountId = _selectedAccountId.value,
-                label = account.label.trim().ifBlank { "GitHub Account" },
+                providerType = account.providerType.trim().uppercase().ifBlank { "GITHUB" },
+                apiBaseUrl = account.apiBaseUrl.trim(),
+                label = account.label.trim().ifBlank { "${account.providerType} Account" },
                 username = account.username.trim().removePrefix("@"),
                 defaultOwner = account.defaultOwner.trim().removePrefix("@"),
                 personalAccessToken = account.personalAccessToken.trim()
             )
             repository.upsertGitHubAccount(clean)
-            showMessage("Saved GitHub account '${clean.label}' (egress ${if (clean.allowEgress) "ON" else "LOCKED"})")
+            showMessage("Saved ${clean.providerType} account '${clean.label}' (AES-256-GCM sealed, egress ${if (clean.allowEgress) "ON" else "LOCKED"})")
         }
     }
 
@@ -1386,10 +1535,160 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun triggerWorkManagerBackupNow() {
+        TraceBackupExportManager.enqueueImmediateWorkManagerBackup(getApplication())
+        showMessage("Queued WorkManager ZIP backup & external transmission")
+    }
+
     fun clearAiTraces() {
         viewModelScope.launch {
             repository.clearAiTraces()
             showMessage("Cleared local AI thinking trace history")
+        }
+    }
+
+    // --- Cryptographic Audit Ledger Verification ---
+    fun verifyCryptoLedgerIntegrity() {
+        viewModelScope.launch {
+            val report = repository.verifyCryptoAuditLedgerIntegrity()
+            _ledgerVerification.value = report
+            showMessage(
+                if (report.isIntact) "SHA-256 Ledger INTACT (${report.totalEntries} blocks, head ${report.headHash.take(12)})"
+                else "ALERT: Ledger hash mismatch at block #${report.brokenAtSequence}"
+            )
+        }
+    }
+
+    // --- Sovereign On-Device Vault Login & Lock ---
+    fun setupOrUpdateVaultPassphrase(operatorName: String, passphrase: String, enableLock: Boolean) {
+        val trimmedPass = passphrase.trim()
+        if (trimmedPass.length < 6) {
+            showMessage("Vault passphrase must be at least 6 characters")
+            return
+        }
+        viewModelScope.launch {
+            val (salt, hash) = withContext(Dispatchers.Default) {
+                SovereignCryptoVault.hashPassphrase(trimmedPass)
+            }
+            prefsRepo.saveVaultPassphrase(
+                operatorName = operatorName,
+                saltB64 = salt,
+                hashB64 = hash,
+                lockEnabled = enableLock
+            )
+            _isVaultUnlocked.value = true
+            _vaultAuthError.value = null
+            vaultFailedAttempts = 0
+            repository.appendCryptoAudit(
+                eventType = "AUTH_VAULT",
+                actor = operatorName.trim().ifBlank { "Sovereign Commander" },
+                target = "sovereign_vault_lock",
+                verdict = "ALLOW",
+                payloadSummary = "Configured PBKDF2-SHA256 vault passphrase (lockEnabled=$enableLock)",
+                accountId = _selectedAccountId.value
+            )
+            showMessage(if (enableLock) "Vault Login enabled & PBKDF2 hash sealed locally" else "Vault passphrase saved locally")
+        }
+    }
+
+    fun updateVaultLockPolicy(lockEnabled: Boolean, autoLockOnBackground: Boolean, deviceCredentialEnabled: Boolean) {
+        viewModelScope.launch {
+            val s = settings.value
+            if (lockEnabled && s.vaultPassphraseHash.isBlank()) {
+                showMessage("Set a Vault passphrase first before enabling Lock")
+                return@launch
+            }
+            prefsRepo.updateVaultLockPolicy(lockEnabled, autoLockOnBackground, deviceCredentialEnabled)
+            if (!lockEnabled) _isVaultUnlocked.value = true
+            repository.appendCryptoAudit(
+                eventType = "AUTH_VAULT",
+                actor = s.vaultOperatorName,
+                target = "sovereign_vault_policy",
+                verdict = "ALLOW",
+                payloadSummary = "Updated vault lock policy (enabled=$lockEnabled, autoLockBg=$autoLockOnBackground, deviceCred=$deviceCredentialEnabled)",
+                accountId = _selectedAccountId.value
+            )
+            showMessage("Updated Sovereign Vault security policy")
+        }
+    }
+
+    fun unlockVaultWithPassphrase(candidate: String) {
+        val now = System.currentTimeMillis()
+        if (now < _vaultLockoutUntilMs.value) {
+            val remainingSec = ((_vaultLockoutUntilMs.value - now) / 1000L).coerceAtLeast(1L)
+            _vaultAuthError.value = "Too many failed attempts. Wait ${remainingSec}s before retrying."
+            return
+        }
+        val s = settings.value
+        viewModelScope.launch {
+            val valid = withContext(Dispatchers.Default) {
+                SovereignCryptoVault.verifyPassphrase(candidate.trim(), s.vaultPassphraseSalt, s.vaultPassphraseHash)
+            }
+            if (valid) {
+                vaultFailedAttempts = 0
+                _vaultLockoutUntilMs.value = 0L
+                _vaultAuthError.value = null
+                _isVaultUnlocked.value = true
+                repository.appendCryptoAudit(
+                    eventType = "AUTH_VAULT",
+                    actor = s.vaultOperatorName,
+                    target = "vault_unlock",
+                    verdict = "ALLOW",
+                    payloadSummary = "Unlocked Sovereign Vault with verified PBKDF2-SHA256 passphrase",
+                    accountId = _selectedAccountId.value
+                )
+            } else {
+                vaultFailedAttempts += 1
+                if (vaultFailedAttempts >= 5) {
+                    _vaultLockoutUntilMs.value = System.currentTimeMillis() + 30_000L
+                    vaultFailedAttempts = 0
+                    _vaultAuthError.value = "5 failed attempts — Sovereign Vault locked for 30 seconds."
+                } else {
+                    _vaultAuthError.value = "Invalid passphrase (${5 - vaultFailedAttempts} attempt(s) remaining)."
+                }
+                repository.appendCryptoAudit(
+                    eventType = "AUTH_VAULT",
+                    actor = s.vaultOperatorName,
+                    target = "vault_unlock",
+                    verdict = "DENY",
+                    payloadSummary = "Rejected invalid vault passphrase attempt",
+                    accountId = _selectedAccountId.value
+                )
+            }
+        }
+    }
+
+    fun unlockVaultWithDeviceCredential() {
+        vaultFailedAttempts = 0
+        _vaultLockoutUntilMs.value = 0L
+        _vaultAuthError.value = null
+        _isVaultUnlocked.value = true
+        viewModelScope.launch {
+            repository.appendCryptoAudit(
+                eventType = "AUTH_VAULT",
+                actor = settings.value.vaultOperatorName,
+                target = "vault_unlock_device_cred",
+                verdict = "ALLOW",
+                payloadSummary = "Unlocked Sovereign Vault via Samsung device biometrics/PIN",
+                accountId = _selectedAccountId.value
+            )
+        }
+    }
+
+    fun lockVaultNow() {
+        val s = settings.value
+        if (!s.vaultLockEnabled || s.vaultPassphraseHash.isBlank()) return
+        _isVaultUnlocked.value = false
+        _vaultAuthError.value = null
+        viewModelScope.launch {
+            repository.appendCryptoAudit(
+                eventType = "AUTH_VAULT",
+                actor = s.vaultOperatorName,
+                target = "vault_lock",
+                verdict = "INFO",
+                payloadSummary = "Sovereign Vault session locked",
+                accountId = _selectedAccountId.value
+            )
         }
     }
 

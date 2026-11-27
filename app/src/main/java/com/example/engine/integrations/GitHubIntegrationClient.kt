@@ -5,6 +5,7 @@ import com.example.data.local.GitHubAccountEntity
 import com.example.data.local.WorkspaceFileEntity
 import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.SovereignIdeRepository
+import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -97,59 +98,118 @@ class GitHubIntegrationClient(
         return if (branchRegex.matches(clean)) clean else null
     }
 
+    private fun resolveProviderApiBase(account: GitHubAccountEntity?): Pair<String?, String?> {
+        val raw = account?.apiBaseUrl?.trim().orEmpty().ifBlank {
+            when (account?.providerType?.uppercase()) {
+                "GITLAB" -> "https://gitlab.com/api/v4"
+                "BITBUCKET" -> "https://api.bitbucket.org/2.0"
+                "GITEA", "FORGEJO" -> "https://codeberg.org/api/v1"
+                else -> "https://api.github.com"
+            }
+        }.trimEnd('/')
+        val uri = runCatching { URI(raw) }.getOrNull()
+            ?: return null to "Invalid Git provider API URL."
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            return null to "Zero-Trust requires strict HTTPS for Git provider endpoints."
+        }
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isBlank() || host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+            host.startsWith("169.254.") || host == "metadata.google.internal" ||
+            host.endsWith(".local") || ZeroTrustGuard.isRfc1918PrivateIpv4(host)
+        ) {
+            return null to "Blocked internal/private Git API host ($host) by Zero-Trust policy."
+        }
+        return raw to null
+    }
+
     private suspend fun resolveAuthorizedToken(
         settings: SovereignSettings,
         target: String,
         account: GitHubAccountEntity?
     ): Pair<String?, String?> {
-        val actor = if (account != null) "GITHUB_OPS[${account.label}]" else "GITHUB_OPS"
+        val provider = account?.providerType ?: "GITHUB"
+        val actor = if (account != null) "GIT_OPS[$provider:${account.label}]" else "GIT_OPS"
         if (settings.airGapEnforced) {
-            val reason = "Blocked by Master Air-Gap Switch. Disable Air-Gap to sync with GitHub."
+            val reason = "Blocked by Master Air-Gap Switch. Disable Air-Gap to sync with $provider."
             repository.logAudit("EGRESS_BLOCK", actor, target, "DENY", reason)
+            repository.appendCryptoAudit("GIT_CREDENTIAL", actor, target, "DENY", reason, accountId = account?.enterpriseAccountId ?: 0L)
             return null to reason
         }
         if (account != null) {
             if (!account.allowEgress) {
-                val reason = "GitHub account '${account.label}' egress is locked OFF. Authorize egress on '${account.label}' in Enterprise > GitHub & Deploy."
+                val reason = "$provider account '${account.label}' egress is locked OFF. Authorize egress on '${account.label}' in Enterprise > GitHub & Deploy."
                 repository.logAudit("EGRESS_BLOCK", actor, target, "DENY", reason)
+                repository.appendCryptoAudit("GIT_CREDENTIAL", actor, target, "DENY", reason, accountId = account.enterpriseAccountId)
                 return null to reason
             }
             if (account.personalAccessToken.isBlank()) {
-                return null to "GitHub account '${account.label}' is missing a Personal Access Token."
+                return null to "$provider account '${account.label}' is missing a Personal Access Token."
+            }
+            val decrypted = SovereignCryptoVault.decryptToken(account.personalAccessToken)
+            if (decrypted.isBlank()) {
+                return null to "Failed to decrypt Android Keystore token for '${account.label}'. Re-enter the token in Settings."
             }
             repository.logAudit(
                 "EGRESS_ALLOW",
                 actor,
                 target,
                 "ALLOW",
-                "Authorized TLS request via dedicated GitHub account '${account.label}'"
+                "Authorized TLS request via encrypted $provider account '${account.label}'"
             )
-            return account.personalAccessToken.trim() to null
+            repository.appendCryptoAudit(
+                eventType = "GIT_CREDENTIAL",
+                actor = actor,
+                target = target,
+                verdict = "ALLOW",
+                payloadSummary = "In-memory Keystore decrypt authorized for ${account.providerType} account '${account.label}'",
+                accountId = account.enterpriseAccountId
+            )
+            return decrypted to null
         }
         // Fallback only if legacy single-token settings are explicitly configured and authorized
         if (settings.allowGithubEgress && settings.githubToken.isNotBlank()) {
             repository.logAudit("EGRESS_ALLOW", actor, target, "ALLOW", "Authorized TLS request to api.github.com")
-            return settings.githubToken.trim() to null
+            return SovereignCryptoVault.decryptToken(settings.githubToken) to null
         }
-        val reason = "No GitHub account assigned to this project. Add a GitHub account in Enterprise > GitHub & Deploy and assign it to this project."
+        val reason = "No Git provider account assigned to this project. Add an account in Enterprise > GitHub & Deploy and assign it to this project."
         repository.logAudit("EGRESS_BLOCK", actor, target, "DENY", reason)
         return null to reason
     }
 
-    private fun githubRequest(url: String, token: String): Request.Builder {
-        return Request.Builder()
+    private fun gitProviderRequest(url: String, token: String, providerType: String = "GITHUB"): Request.Builder {
+        val builder = Request.Builder()
             .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "Aegis-Sovereign-IDE/3.0")
-            .header("Authorization", "Bearer $token")
+            .header("User-Agent", "Aegis-Sovereign-IDE/3.1")
+        when (providerType.uppercase()) {
+            "GITLAB" -> builder.header("PRIVATE-TOKEN", token)
+            "GITEA", "FORGEJO" -> builder.header("Authorization", "token $token")
+            "BITBUCKET", "CUSTOM_GIT" -> builder.header("Authorization", "Bearer $token")
+            else -> builder
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("Authorization", "Bearer $token")
+        }
+        return builder
     }
+
+    private fun githubRequest(url: String, token: String): Request.Builder =
+        gitProviderRequest(url, token, "GITHUB")
 
     suspend fun verifyAccount(
         settings: SovereignSettings,
         account: GitHubAccountEntity? = null
     ): GitHubResult<String> = withContext(Dispatchers.IO) {
-        val (token, blocked) = resolveAuthorizedToken(settings, "https://api.github.com/user", account)
+        val (baseUrl, baseErr) = resolveProviderApiBase(account)
+        if (baseErr != null || baseUrl == null) {
+            return@withContext GitHubResult.BlockedByZeroTrust(baseErr ?: "Invalid API base")
+        }
+        val provider = account?.providerType?.uppercase() ?: "GITHUB"
+        val verifyUrl = when (provider) {
+            "GITLAB" -> "$baseUrl/user"
+            "BITBUCKET" -> "$baseUrl/user"
+            else -> "$baseUrl/user"
+        }
+        val (token, blocked) = resolveAuthorizedToken(settings, verifyUrl, account)
         if (blocked != null || token == null) {
             if (account != null) {
                 repository.updateGitHubAccountVerification(account.id, account.verifiedLogin, "BLOCKED", blocked ?: "Blocked")
@@ -157,28 +217,30 @@ class GitHubIntegrationClient(
             return@withContext GitHubResult.BlockedByZeroTrust(blocked ?: "Blocked")
         }
         try {
-            val req = githubRequest("https://api.github.com/user", token).get().build()
+            val req = gitProviderRequest(verifyUrl, token, provider).get().build()
             client.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
                 if (!res.isSuccessful) {
-                    val err = "GitHub auth failed (HTTP ${res.code}): ${parseGitHubMessage(body)}"
+                    val err = "$provider auth failed (HTTP ${res.code}): ${parseGitHubMessage(body)}"
                     if (account != null) {
                         repository.updateGitHubAccountVerification(account.id, account.verifiedLogin, "ERROR", err)
                     }
                     return@withContext GitHubResult.Error(err)
                 }
                 val json = JSONObject(body)
-                val login = json.optString("login", "unknown")
+                val login = json.optString("login")
+                    .ifBlank { json.optString("username") }
+                    .ifBlank { json.optString("nickname", "verified") }
                 val repos = json.optInt("public_repos", 0) + json.optInt("total_private_repos", 0)
-                val labelPrefix = if (account != null) "[${account.label}] " else ""
-                val msg = "${labelPrefix}Authenticated as @$login ($repos repos accessible)"
+                val labelPrefix = if (account != null) "[${account.providerType}:${account.label}] " else ""
+                val msg = "${labelPrefix}Authenticated as @$login" + if (repos > 0) " ($repos repos accessible)" else ""
                 if (account != null) {
                     repository.updateGitHubAccountVerification(account.id, login, "VERIFIED", msg)
                 }
                 GitHubResult.Success(login, msg)
             }
         } catch (e: Exception) {
-            val err = "GitHub connection failed: ${e.message}"
+            val err = "$provider connection failed: ${e.message}"
             if (account != null) {
                 repository.updateGitHubAccountVerification(account.id, account.verifiedLogin, "ERROR", err)
             }
@@ -191,34 +253,56 @@ class GitHubIntegrationClient(
         account: GitHubAccountEntity? = null
     ): GitHubResult<List<GitHubRepoSummary>> =
         withContext(Dispatchers.IO) {
-            val url = "https://api.github.com/user/repos?sort=updated&per_page=25"
+            val (baseUrl, baseErr) = resolveProviderApiBase(account)
+            if (baseErr != null || baseUrl == null) {
+                return@withContext GitHubResult.BlockedByZeroTrust(baseErr ?: "Invalid API base")
+            }
+            val provider = account?.providerType?.uppercase() ?: "GITHUB"
+            val url = when (provider) {
+                "GITLAB" -> "$baseUrl/projects?membership=true&per_page=25&order_by=updated_at"
+                "BITBUCKET" -> "$baseUrl/repositories?role=member&pagelen=25"
+                "GITEA", "FORGEJO" -> "$baseUrl/user/repos?limit=25"
+                else -> "$baseUrl/user/repos?sort=updated&per_page=25"
+            }
             val (token, blocked) = resolveAuthorizedToken(settings, url, account)
             if (blocked != null || token == null) return@withContext GitHubResult.BlockedByZeroTrust(blocked ?: "Blocked")
             try {
-                val req = githubRequest(url, token).get().build()
+                val req = gitProviderRequest(url, token, provider).get().build()
                 client.newCall(req).execute().use { res ->
                     val body = res.body?.string().orEmpty()
                     if (!res.isSuccessful) {
-                        return@withContext GitHubResult.Error("GitHub HTTP ${res.code}: ${parseGitHubMessage(body)}")
+                        return@withContext GitHubResult.Error("$provider HTTP ${res.code}: ${parseGitHubMessage(body)}")
                     }
-                    val arr = JSONArray(body)
+                    val arr = if (provider == "BITBUCKET") {
+                        JSONObject(body).optJSONArray("values") ?: JSONArray()
+                    } else {
+                        JSONArray(body)
+                    }
                     val list = mutableListOf<GitHubRepoSummary>()
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
+                        val fullName = o.optString("full_name")
+                            .ifBlank { o.optString("path_with_namespace") }
+                            .ifBlank { o.optString("name") }
+                        val defaultBranch = o.optString("default_branch")
+                            .ifBlank { o.optJSONObject("mainbranch")?.optString("name") ?: "main" }
+                        val isPriv = if (o.has("private")) o.optBoolean("private", false)
+                        else if (o.has("is_private")) o.optBoolean("is_private", false)
+                        else o.optString("visibility", "private") == "private"
                         list.add(
                             GitHubRepoSummary(
-                                fullName = o.optString("full_name"),
-                                defaultBranch = o.optString("default_branch", "main"),
-                                isPrivate = o.optBoolean("private", false),
+                                fullName = fullName,
+                                defaultBranch = defaultBranch.ifBlank { "main" },
+                                isPrivate = isPriv,
                                 description = o.optString("description", "").ifBlank { "No description" },
-                                language = o.optString("language", "Code").ifBlank { "Code" }
+                                language = o.optString("language", provider).ifBlank { provider }
                             )
                         )
                     }
-                    GitHubResult.Success(list, "Loaded ${list.size} repositories")
+                    GitHubResult.Success(list, "Loaded ${list.size} $provider repositories")
                 }
             } catch (e: Exception) {
-                GitHubResult.Error("Failed to list repos: ${e.message}")
+                GitHubResult.Error("Failed to list $provider repos: ${e.message}")
             }
         }
 

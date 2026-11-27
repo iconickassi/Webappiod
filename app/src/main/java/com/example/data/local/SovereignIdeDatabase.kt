@@ -21,9 +21,11 @@ import androidx.room.RoomDatabase
         AutonomousOpsRunEntity::class,
         LocalRuntimeAssetEntity::class,
         AiTraceEventEntity::class,
-        BackupExportRecordEntity::class
+        BackupExportRecordEntity::class,
+        CryptoAuditLedgerEntity::class,
+        WorkspaceTaskEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SovereignIdeDatabase : RoomDatabase() {
@@ -42,6 +44,8 @@ abstract class SovereignIdeDatabase : RoomDatabase() {
     abstract fun localRuntimeAssetDao(): LocalRuntimeAssetDao
     abstract fun aiTraceEventDao(): AiTraceEventDao
     abstract fun backupExportRecordDao(): BackupExportRecordDao
+    abstract fun cryptoAuditLedgerDao(): CryptoAuditLedgerDao
+    abstract fun workspaceTaskDao(): WorkspaceTaskDao
 
     companion object {
         @Volatile

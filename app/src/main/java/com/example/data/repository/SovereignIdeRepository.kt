@@ -6,6 +6,7 @@ import com.example.data.local.AiTraceEventEntity
 import com.example.data.local.AutonomousOpsRunEntity
 import com.example.data.local.BackupExportRecordEntity
 import com.example.data.local.ConnectedPlatformEntity
+import com.example.data.local.CryptoAuditLedgerEntity
 import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.FileSandboxManager
 import com.example.data.local.GitHubAccountEntity
@@ -17,10 +18,22 @@ import com.example.data.local.WorkforceAgentEntity
 import com.example.data.local.WorkspaceFileEntity
 import com.example.data.local.WorkspaceProjectEntity
 import com.example.data.local.WorkspaceSnapshotEntity
+import com.example.data.local.WorkspaceTaskEntity
+import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class LedgerVerificationReport(
+    val totalEntries: Int,
+    val isIntact: Boolean,
+    val headHash: String,
+    val brokenAtSequence: Long? = null,
+    val verifiedAt: Long = System.currentTimeMillis()
+)
 
 class SovereignIdeRepository(
     private val db: SovereignIdeDatabase,
@@ -41,6 +54,9 @@ class SovereignIdeRepository(
     private val runtimeAssetDao = db.localRuntimeAssetDao()
     private val aiTraceDao = db.aiTraceEventDao()
     private val backupExportDao = db.backupExportRecordDao()
+    private val cryptoLedgerDao = db.cryptoAuditLedgerDao()
+    private val taskDao = db.workspaceTaskDao()
+    private val ledgerMutex = Mutex()
 
     // --- Enterprise Accounts ---
     fun observeAccounts(): Flow<List<EnterpriseAccountEntity>> = accountDao.observeAccounts()
@@ -239,15 +255,36 @@ class SovereignIdeRepository(
         gitHubAccountDao.getGitHubAccountById(githubAccountId)
 
     suspend fun upsertGitHubAccount(account: GitHubAccountEntity): Long {
-        val id = gitHubAccountDao.upsertGitHubAccount(account)
+        val encryptedToken = if (account.personalAccessToken.isBlank()) ""
+        else SovereignCryptoVault.encryptToken(account.personalAccessToken)
+        val sealedAccount = account.copy(
+            personalAccessToken = encryptedToken,
+            apiBaseUrl = account.apiBaseUrl.trim().ifBlank { defaultApiBaseForProvider(account.providerType) }
+        )
+        val id = gitHubAccountDao.upsertGitHubAccount(sealedAccount)
         logAudit(
-            category = "GITHUB_VAULT",
+            category = "GIT_VAULT",
             actor = "IDE_USER",
-            target = account.label,
+            target = "${sealedAccount.providerType}:${sealedAccount.label}",
             verdict = "ALLOW",
-            details = "Saved GitHub account '${account.label}' (egress=${account.allowEgress})"
+            details = "Saved ${sealedAccount.providerType} account '${sealedAccount.label}' (${SovereignCryptoVault.tokenProtectionBadge(encryptedToken)}, egress=${sealedAccount.allowEgress})"
+        )
+        appendCryptoAudit(
+            eventType = "GIT_CREDENTIAL",
+            actor = "IDE_USER",
+            target = "${sealedAccount.providerType}:${sealedAccount.label}",
+            verdict = "ALLOW",
+            payloadSummary = "Saved encrypted Git provider account '${sealedAccount.label}' (${sealedAccount.apiBaseUrl}, egress=${sealedAccount.allowEgress})",
+            accountId = sealedAccount.enterpriseAccountId
         )
         return id
+    }
+
+    private fun defaultApiBaseForProvider(providerType: String): String = when (providerType.uppercase()) {
+        "GITLAB" -> "https://gitlab.com/api/v4"
+        "BITBUCKET" -> "https://api.bitbucket.org/2.0"
+        "GITEA", "FORGEJO" -> "https://codeberg.org/api/v1"
+        else -> "https://api.github.com"
     }
 
     suspend fun updateGitHubAccountVerification(githubAccountId: Long, login: String, status: String, message: String) {
@@ -343,9 +380,149 @@ class SovereignIdeRepository(
     suspend fun getAiTracesForAccountOnce(accountId: Long): List<AiTraceEventEntity> =
         aiTraceDao.getTracesForAccountOnce(accountId)
 
-    suspend fun recordAiTrace(event: AiTraceEventEntity): Long = aiTraceDao.insertTrace(event)
+    suspend fun recordAiTrace(event: AiTraceEventEntity): Long {
+        val id = aiTraceDao.insertTrace(event)
+        appendCryptoAudit(
+            eventType = if (event.sourceComponent == "LOCAL_LLM") "MODEL_INTERACTION" else "AGENT_ACTION",
+            actor = event.agentName,
+            target = "${event.sourceComponent}/${event.phase} (${event.modelName})",
+            verdict = if (event.status == "COMPLETED") "ALLOW" else event.status,
+            payloadSummary = event.outputTranscript.ifBlank { event.inputPrompt }.take(240),
+            rawPayloadForHash = "${event.inputPrompt}|${event.thinkingTrace}|${event.outputTranscript}",
+            accountId = event.accountId,
+            projectId = event.projectId
+        )
+        return id
+    }
 
     suspend fun clearAiTraces() = aiTraceDao.clearAllTraces()
+
+    // --- Append-Only SHA-256 Hash-Chained Cryptographic Audit Ledger ---
+    fun observeCryptoLedger(): Flow<List<CryptoAuditLedgerEntity>> = cryptoLedgerDao.observeLedger()
+
+    suspend fun getAllCryptoLedgerAsc(): List<CryptoAuditLedgerEntity> = cryptoLedgerDao.getAllOrderedAsc()
+
+    suspend fun appendCryptoAudit(
+        eventType: String,
+        actor: String,
+        target: String,
+        verdict: String,
+        payloadSummary: String,
+        rawPayloadForHash: String = payloadSummary,
+        accountId: Long = 0L,
+        projectId: Long = 0L
+    ): CryptoAuditLedgerEntity = ledgerMutex.withLock {
+        val latest = cryptoLedgerDao.getLatestEntry()
+        val seq = (latest?.sequenceNumber ?: 0L) + 1L
+        val prevHash = latest?.entryHash ?: SovereignCryptoVault.GENESIS_HASH
+        val ts = System.currentTimeMillis()
+        val payloadSha = SovereignCryptoVault.sha256Hex(rawPayloadForHash)
+        val entryHash = SovereignCryptoVault.computeLedgerEntryHash(
+            sequenceNumber = seq,
+            timestamp = ts,
+            accountId = accountId,
+            projectId = projectId,
+            eventType = eventType,
+            actor = actor,
+            target = target,
+            verdict = verdict,
+            payloadSha256 = payloadSha,
+            previousEntryHash = prevHash
+        )
+        val entry = CryptoAuditLedgerEntity(
+            sequenceNumber = seq,
+            timestamp = ts,
+            accountId = accountId,
+            projectId = projectId,
+            eventType = eventType,
+            actor = actor,
+            target = target,
+            verdict = verdict,
+            payloadSummary = payloadSummary.take(300),
+            payloadSha256 = payloadSha,
+            previousEntryHash = prevHash,
+            entryHash = entryHash
+        )
+        val id = cryptoLedgerDao.insertEntry(entry)
+        entry.copy(id = id)
+    }
+
+    suspend fun verifyCryptoAuditLedgerIntegrity(): LedgerVerificationReport {
+        val entries = cryptoLedgerDao.getAllOrderedAsc()
+        if (entries.isEmpty()) {
+            return LedgerVerificationReport(
+                totalEntries = 0,
+                isIntact = true,
+                headHash = SovereignCryptoVault.GENESIS_HASH
+            )
+        }
+        var expectedPrev = SovereignCryptoVault.GENESIS_HASH
+        for (e in entries) {
+            if (e.previousEntryHash != expectedPrev) {
+                return LedgerVerificationReport(
+                    totalEntries = entries.size,
+                    isIntact = false,
+                    headHash = entries.last().entryHash,
+                    brokenAtSequence = e.sequenceNumber
+                )
+            }
+            val recomputed = SovereignCryptoVault.computeLedgerEntryHash(
+                sequenceNumber = e.sequenceNumber,
+                timestamp = e.timestamp,
+                accountId = e.accountId,
+                projectId = e.projectId,
+                eventType = e.eventType,
+                actor = e.actor,
+                target = e.target,
+                verdict = e.verdict,
+                payloadSha256 = e.payloadSha256,
+                previousEntryHash = e.previousEntryHash
+            )
+            if (recomputed != e.entryHash) {
+                return LedgerVerificationReport(
+                    totalEntries = entries.size,
+                    isIntact = false,
+                    headHash = entries.last().entryHash,
+                    brokenAtSequence = e.sequenceNumber
+                )
+            }
+            expectedPrev = e.entryHash
+        }
+        return LedgerVerificationReport(
+            totalEntries = entries.size,
+            isIntact = true,
+            headHash = entries.last().entryHash
+        )
+    }
+
+    // --- Containerized Project Tasks ---
+    fun observeTasksForProject(projectId: Long): Flow<List<WorkspaceTaskEntity>> =
+        taskDao.observeTasksForProject(projectId)
+
+    suspend fun getTasksForProjectOnce(projectId: Long): List<WorkspaceTaskEntity> =
+        taskDao.getTasksForProjectOnce(projectId)
+
+    suspend fun upsertTask(task: WorkspaceTaskEntity): Long {
+        val id = taskDao.upsertTask(task.copy(updatedAt = System.currentTimeMillis()))
+        appendCryptoAudit(
+            eventType = "AGENT_ACTION",
+            actor = "TASK_BOARD",
+            target = task.title,
+            verdict = "ALLOW",
+            payloadSummary = "Task [${task.category}/${task.priority}] -> ${task.status} (${task.assignedAgentName})",
+            accountId = task.accountId,
+            projectId = task.projectId
+        )
+        return id
+    }
+
+    suspend fun updateTaskStatus(taskId: Long, status: String) {
+        taskDao.updateTaskStatus(taskId, status)
+    }
+
+    suspend fun deleteTask(taskId: Long) {
+        taskDao.deleteTaskById(taskId)
+    }
 
     // --- 6-Hour Auto Backup & Transcript Export Records ---
     fun observeBackupExports(): Flow<List<BackupExportRecordEntity>> = backupExportDao.observeBackupRecords()
@@ -389,8 +566,35 @@ class SovereignIdeRepository(
         projectDao.updateGithubLink(projectId, repo.trim(), branch.trim().ifBlank { "main" })
     }
 
+    suspend fun updateProjectContainerConfig(
+        projectId: Long,
+        category: String,
+        containerProfile: String,
+        vibeMode: String,
+        tagsCsv: String
+    ) {
+        projectDao.updateProjectContainerConfig(
+            projectId = projectId,
+            category = category,
+            containerProfile = containerProfile,
+            vibeMode = vibeMode,
+            tagsCsv = tagsCsv.trim()
+        )
+        appendCryptoAudit(
+            eventType = "SECURITY_GATE",
+            actor = "IDE_USER",
+            target = "project#$projectId",
+            verdict = "ALLOW",
+            payloadSummary = "Updated container=$containerProfile, category=$category, vibe=$vibeMode",
+            projectId = projectId
+        )
+    }
+
     suspend fun getFilesOnce(projectId: Long): List<WorkspaceFileEntity> =
         fileDao.getFilesForProjectOnce(projectId)
+
+    suspend fun getRecentFilesAcrossProjects(limit: Int = 60): List<WorkspaceFileEntity> =
+        fileDao.getRecentFilesAcrossProjects(limit)
 
     suspend fun getFileByPath(projectId: Long, relativePath: String): WorkspaceFileEntity? {
         val clean = ZeroTrustGuard.sanitizeRelativePath(relativePath) ?: return null
@@ -447,6 +651,15 @@ class SovereignIdeRepository(
                 verdict = "ALLOW",
                 details = "Saved (${content.length} chars, SHA-256 ${hash.take(12)})"
             )
+            appendCryptoAudit(
+                eventType = "FILE_CHANGE",
+                actor = actor,
+                target = cleanPath,
+                verdict = "ALLOW",
+                payloadSummary = "Saved $cleanPath (${content.length} chars, SHA-256 ${hash.take(12)})",
+                rawPayloadForHash = "$cleanPath:$hash",
+                projectId = projectId
+            )
         }
         return entity.copy(id = if (entity.id == 0L) newId else entity.id)
     }
@@ -457,13 +670,30 @@ class SovereignIdeRepository(
         fileDao.deleteFileByPath(projectId, cleanPath)
         projectDao.touchProject(projectId)
         logAudit("SANDBOX", actor, cleanPath, "INFO", "Deleted file from local workspace sandbox")
+        appendCryptoAudit(
+            eventType = "FILE_CHANGE",
+            actor = actor,
+            target = cleanPath,
+            verdict = "INFO",
+            payloadSummary = "Deleted file $cleanPath from isolated sandbox",
+            projectId = projectId
+        )
     }
 
     suspend fun createProject(
         accountId: Long,
         name: String,
         description: String,
-        templateType: String
+        templateType: String,
+        category: String = when (templateType) {
+            "WEB_APP" -> "WEB_APP"
+            "KOTLIN_ANDROID" -> "MOBILE_ANDROID"
+            "PYTHON_AGENT" -> "AI_ML"
+            else -> "GENERAL"
+        },
+        containerProfile: String = "STRICT_SANDBOX",
+        vibeMode: String = "PRODUCTION_ENGINEER",
+        tagsCsv: String = ""
     ): Long {
         val cleanName = name.trim().ifBlank { "Sovereign Project" }.take(48)
         val cleanDesc = description.trim().ifBlank { "Local zero-trust workspace" }.take(160)
@@ -472,7 +702,11 @@ class SovereignIdeRepository(
                 accountId = accountId,
                 name = cleanName,
                 description = cleanDesc,
-                templateType = templateType
+                templateType = templateType,
+                category = category,
+                containerProfile = containerProfile,
+                vibeMode = vibeMode,
+                tagsCsv = tagsCsv.trim()
             )
         )
         val starterFiles = buildTemplateFiles(cleanName, templateType)
@@ -485,12 +719,21 @@ class SovereignIdeRepository(
                 accountId = accountId,
                 projectId = projectId,
                 senderRole = "OPERATOR",
-                text = "Primary Operator online for **$cleanName**. Tell me what to build, upload specs/files with the paperclip button, or request a desktop handoff package — I coordinate your specialist workforce and write all files directly.",
+                text = "Primary Operator online for **$cleanName** (`$category` · `$containerProfile`). Tell me what to build, manage tasks in the Tasks tab, upload files, or switch Vibe Modes above.",
                 providerLabel = "Aegis Primary Operator",
                 previewReady = templateType == "WEB_APP"
             )
         )
-        logAudit("SANDBOX", "IDE_USER", cleanName, "ALLOW", "Created project in account#$accountId ($templateType)")
+        logAudit("SANDBOX", "IDE_USER", cleanName, "ALLOW", "Created containerized project in account#$accountId ($category/$containerProfile)")
+        appendCryptoAudit(
+            eventType = "SECURITY_GATE",
+            actor = "IDE_USER",
+            target = cleanName,
+            verdict = "ALLOW",
+            payloadSummary = "Provisioned containerized workspace '$cleanName' ($category / $containerProfile / $vibeMode)",
+            accountId = accountId,
+            projectId = projectId
+        )
         return projectId
     }
 

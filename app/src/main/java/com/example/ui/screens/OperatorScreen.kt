@@ -28,21 +28,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -75,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.WorkforceAgentEntity
 import com.example.data.local.WorkspaceProjectEntity
+import com.example.data.local.WorkspaceTaskEntity
 import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.SovereignSettings
 import com.example.engine.ai.AgentPatch
@@ -84,7 +92,13 @@ import com.example.ui.components.DiffPreviewBlock
 import com.example.ui.components.NewProjectDialog
 import com.example.ui.components.SandboxedWebPreview
 import com.example.ui.components.StatusBeaconPill
+import com.example.ui.theme.AmberSignal
+import com.example.ui.theme.CrimsonLock
+import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.SovereignEmerald
+
+private enum class OperatorPaneMode { CHAT, TASKS, PREVIEW }
 
 @Composable
 fun OperatorScreen(
@@ -92,6 +106,7 @@ fun OperatorScreen(
     activeAccount: EnterpriseAccountEntity?,
     projects: List<WorkspaceProjectEntity>,
     activeProject: WorkspaceProjectEntity?,
+    projectTasks: List<WorkspaceTaskEntity>,
     workforce: List<WorkforceAgentEntity>,
     messages: List<ParsedOperatorMessage>,
     pendingAttachments: List<UploadedAttachment>,
@@ -102,6 +117,14 @@ fun OperatorScreen(
     onSelectAccount: (Long) -> Unit,
     onSelectProject: (Long) -> Unit,
     onCreateProject: (String, String, String) -> Unit,
+    onCreateContainerizedProject: (String, String, String, String, String, String) -> Unit,
+    onSelectVibeMode: (String) -> Unit,
+    onUpdateProjectContainer: (String, String, String, String) -> Unit,
+    onAddTask: (String, String, String, String, String) -> Unit,
+    onUpdateTaskStatus: (Long, String) -> Unit,
+    onDeleteTask: (Long) -> Unit,
+    onRunTaskWithAi: (WorkspaceTaskEntity) -> Unit,
+    onLockVaultNow: () -> Unit,
     onPickUploadFiles: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onSendCommand: (String) -> Unit,
@@ -114,8 +137,10 @@ fun OperatorScreen(
     modifier: Modifier = Modifier
 ) {
     var prompt by remember { mutableStateOf("") }
-    var showPreviewOnPhone by remember { mutableStateOf(false) }
+    var paneMode by remember { mutableStateOf(OperatorPaneMode.CHAT) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
+    var showContainerConfigDialog by remember { mutableStateOf(false) }
+    var showAddTaskDialog by remember { mutableStateOf(false) }
     var previewViewport by remember { mutableStateOf("FULL") } // MOBILE, TABLET, FULL
 
     val activeAgentCount = workforce.count { it.enabled }
@@ -126,51 +151,83 @@ fun OperatorScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Enterprise Account + Project + Live Preview Header
+        // Enterprise Account + Project + Live Preview / Tasks Header
         OperatorTopHeader(
             accounts = accounts,
             activeAccount = activeAccount,
             projects = projects,
             activeProject = activeProject,
+            taskCount = projectTasks.count { it.status != "DONE" },
             activeAgentCount = activeAgentCount,
-            showPreviewOnPhone = showPreviewOnPhone,
+            paneMode = paneMode,
+            vaultLockEnabled = settings.vaultLockEnabled && settings.vaultPassphraseHash.isNotBlank(),
             onSelectAccount = onSelectAccount,
             onSelectProject = onSelectProject,
             onNewProject = { showNewProjectDialog = true },
-            onTogglePreview = {
-                if (!showPreviewOnPhone) onRefreshPreview()
-                showPreviewOnPhone = !showPreviewOnPhone
+            onSelectPaneMode = { next ->
+                if (next == OperatorPaneMode.PREVIEW) onRefreshPreview()
+                paneMode = next
             },
-            onGenerateHandoff = onGenerateHandoff
+            onOpenContainerConfig = { showContainerConfigDialog = true },
+            onGenerateHandoff = onGenerateHandoff,
+            onLockVaultNow = onLockVaultNow
         )
 
-        // Transparent AI Runtime Strip
-        Row(
+        // Transparent AI Runtime + Vibe Mode Strip
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = when {
-                    settings.airGapEnforced -> "Air-Gapped Offline Operator · Firebase AI disabled"
-                    settings.llmProvider == LlmProviderType.ON_DEVICE_AUTONOMOUS ->
-                        "Offline Operator Mode · Connect Local Ollama/LLM or enable Firebase for Gemini"
-                    else -> "Live Local LLM: ${settings.llmModelName} @ ${settings.llmEndpointUrl}"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(8.dp))
-            StatusBeaconPill(
-                label = "$activeAgentCount AGENTS",
-                accentColor = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = when {
+                        settings.airGapEnforced -> "Air-Gapped Sovereign Operator · 100% Local Encrypted Vault"
+                        settings.llmProvider == LlmProviderType.ON_DEVICE_AUTONOMOUS ->
+                            "On-Device Sovereign Operator · Connect Local Ollama / .gguf in Enterprise"
+                        else -> "Live Local LLM: ${settings.llmModelName} @ ${settings.llmEndpointUrl}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                StatusBeaconPill(
+                    label = "$activeAgentCount AGENTS",
+                    accentColor = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // Vibe Mode Switcher Row
+            val currentVibe = activeProject?.vibeMode ?: "VIBE_BUILDER"
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    "VIBE_BUILDER" to "Vibe Builder",
+                    "PRODUCTION_ENGINEER" to "Prod Eng",
+                    "ARCHITECT_DEEP" to "Deep Arch",
+                    "RAPID_PROTOTYPE" to "Prototype",
+                    "SECURITY_HARDEN" to "Harden"
+                ).forEach { (id, label) ->
+                    FilterChip(
+                        selected = currentVibe == id,
+                        onClick = { onSelectVibeMode(id) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("vibe_mode_chip_$id")
+                    )
+                }
+            }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -181,27 +238,42 @@ fun OperatorScreen(
 
             if (isSplitDesktop) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    OperatorChatColumn(
-                        primaryOperatorName = primaryOperator,
-                        messages = messages,
-                        pendingAttachments = pendingAttachments,
-                        prompt = prompt,
-                        isBusy = isBusy,
-                        onPromptChange = { prompt = it },
-                        onPickUploadFiles = onPickUploadFiles,
-                        onRemoveAttachment = onRemoveAttachment,
-                        onSend = {
-                            if (prompt.isNotBlank()) {
-                                onSendCommand(prompt)
-                                prompt = ""
-                            }
-                        },
-                        onApplyPatches = onApplyPatches,
-                        onRevertPatches = onRevertPatches,
-                        onOpenPreview = onRefreshPreview,
-                        onOpenInIde = onOpenInIde,
-                        modifier = Modifier.weight(1.05f).fillMaxHeight()
-                    )
+                    if (paneMode == OperatorPaneMode.TASKS) {
+                        OperatorTasksBoard(
+                            activeProject = activeProject,
+                            tasks = projectTasks,
+                            onOpenAddTask = { showAddTaskDialog = true },
+                            onUpdateStatus = onUpdateTaskStatus,
+                            onDeleteTask = onDeleteTask,
+                            onRunWithAi = { task ->
+                                onRunTaskWithAi(task)
+                                paneMode = OperatorPaneMode.CHAT
+                            },
+                            modifier = Modifier.weight(1.05f).fillMaxHeight()
+                        )
+                    } else {
+                        OperatorChatColumn(
+                            primaryOperatorName = primaryOperator,
+                            messages = messages,
+                            pendingAttachments = pendingAttachments,
+                            prompt = prompt,
+                            isBusy = isBusy,
+                            onPromptChange = { prompt = it },
+                            onPickUploadFiles = onPickUploadFiles,
+                            onRemoveAttachment = onRemoveAttachment,
+                            onSend = {
+                                if (prompt.isNotBlank()) {
+                                    onSendCommand(prompt)
+                                    prompt = ""
+                                }
+                            },
+                            onApplyPatches = onApplyPatches,
+                            onRevertPatches = onRevertPatches,
+                            onOpenPreview = onRefreshPreview,
+                            onOpenInIde = onOpenInIde,
+                            modifier = Modifier.weight(1.05f).fillMaxHeight()
+                        )
+                    }
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     LiveV0PreviewStage(
                         previewHtml = previewHtml,
@@ -216,43 +288,60 @@ fun OperatorScreen(
                     )
                 }
             } else {
-                if (showPreviewOnPhone) {
-                    LiveV0PreviewStage(
-                        previewHtml = previewHtml,
-                        previewConsole = previewConsole,
-                        viewport = previewViewport,
-                        airGapEnforced = settings.airGapEnforced,
-                        onSelectViewport = { previewViewport = it },
-                        onRefresh = onRefreshPreview,
-                        onConsoleLog = onPreviewConsoleLog,
-                        onOpenInIde = onOpenInIde,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    OperatorChatColumn(
-                        primaryOperatorName = primaryOperator,
-                        messages = messages,
-                        pendingAttachments = pendingAttachments,
-                        prompt = prompt,
-                        isBusy = isBusy,
-                        onPromptChange = { prompt = it },
-                        onPickUploadFiles = onPickUploadFiles,
-                        onRemoveAttachment = onRemoveAttachment,
-                        onSend = {
-                            if (prompt.isNotBlank()) {
-                                onSendCommand(prompt)
-                                prompt = ""
-                            }
-                        },
-                        onApplyPatches = onApplyPatches,
-                        onRevertPatches = onRevertPatches,
-                        onOpenPreview = {
-                            onRefreshPreview()
-                            showPreviewOnPhone = true
-                        },
-                        onOpenInIde = onOpenInIde,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                when (paneMode) {
+                    OperatorPaneMode.PREVIEW -> {
+                        LiveV0PreviewStage(
+                            previewHtml = previewHtml,
+                            previewConsole = previewConsole,
+                            viewport = previewViewport,
+                            airGapEnforced = settings.airGapEnforced,
+                            onSelectViewport = { previewViewport = it },
+                            onRefresh = onRefreshPreview,
+                            onConsoleLog = onPreviewConsoleLog,
+                            onOpenInIde = onOpenInIde,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    OperatorPaneMode.TASKS -> {
+                        OperatorTasksBoard(
+                            activeProject = activeProject,
+                            tasks = projectTasks,
+                            onOpenAddTask = { showAddTaskDialog = true },
+                            onUpdateStatus = onUpdateTaskStatus,
+                            onDeleteTask = onDeleteTask,
+                            onRunWithAi = { task ->
+                                onRunTaskWithAi(task)
+                                paneMode = OperatorPaneMode.CHAT
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    OperatorPaneMode.CHAT -> {
+                        OperatorChatColumn(
+                            primaryOperatorName = primaryOperator,
+                            messages = messages,
+                            pendingAttachments = pendingAttachments,
+                            prompt = prompt,
+                            isBusy = isBusy,
+                            onPromptChange = { prompt = it },
+                            onPickUploadFiles = onPickUploadFiles,
+                            onRemoveAttachment = onRemoveAttachment,
+                            onSend = {
+                                if (prompt.isNotBlank()) {
+                                    onSendCommand(prompt)
+                                    prompt = ""
+                                }
+                            },
+                            onApplyPatches = onApplyPatches,
+                            onRevertPatches = onRevertPatches,
+                            onOpenPreview = {
+                                onRefreshPreview()
+                                paneMode = OperatorPaneMode.PREVIEW
+                            },
+                            onOpenInIde = onOpenInIde,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
@@ -261,7 +350,30 @@ fun OperatorScreen(
     if (showNewProjectDialog) {
         NewProjectDialog(
             onDismiss = { showNewProjectDialog = false },
-            onCreate = onCreateProject
+            onCreate = onCreateProject,
+            onCreateContainerized = onCreateContainerizedProject
+        )
+    }
+
+    if (showContainerConfigDialog && activeProject != null) {
+        ProjectContainerConfigDialog(
+            project = activeProject,
+            onDismiss = { showContainerConfigDialog = false },
+            onSave = { cat, container, vibe, tags ->
+                onUpdateProjectContainer(cat, container, vibe, tags)
+                showContainerConfigDialog = false
+            }
+        )
+    }
+
+    if (showAddTaskDialog) {
+        AddProjectTaskDialog(
+            workforce = workforce,
+            onDismiss = { showAddTaskDialog = false },
+            onAdd = { title, desc, cat, prio, agent ->
+                onAddTask(title, desc, cat, prio, agent)
+                showAddTaskDialog = false
+            }
         )
     }
 }
@@ -272,13 +384,17 @@ private fun OperatorTopHeader(
     activeAccount: EnterpriseAccountEntity?,
     projects: List<WorkspaceProjectEntity>,
     activeProject: WorkspaceProjectEntity?,
+    taskCount: Int,
     activeAgentCount: Int,
-    showPreviewOnPhone: Boolean,
+    paneMode: OperatorPaneMode,
+    vaultLockEnabled: Boolean,
     onSelectAccount: (Long) -> Unit,
     onSelectProject: (Long) -> Unit,
     onNewProject: () -> Unit,
-    onTogglePreview: () -> Unit,
-    onGenerateHandoff: () -> Unit
+    onSelectPaneMode: (OperatorPaneMode) -> Unit,
+    onOpenContainerConfig: () -> Unit,
+    onGenerateHandoff: () -> Unit,
+    onLockVaultNow: () -> Unit
 ) {
     var accMenu by remember { mutableStateOf(false) }
     var projMenu by remember { mutableStateOf(false) }
@@ -335,57 +451,84 @@ private fun OperatorTopHeader(
                 }
             }
 
-            // Project Switcher
-            Box {
-                Surface(
-                    onClick = { projMenu = true },
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.testTag("operator_project_switcher")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Project Switcher with Category & Container metadata
+                Box {
+                    Surface(
+                        onClick = { projMenu = true },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.testTag("operator_project_switcher")
                     ) {
-                        Text(
-                            text = activeProject?.name ?: "Project",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = activeProject?.name ?: "Project",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Switch project", modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    DropdownMenu(expanded = projMenu, onDismissRequest = { projMenu = false }) {
+                        projects.forEach { proj ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(proj.name, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "${proj.category} · ${proj.containerProfile}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                onClick = { onSelectProject(proj.id); projMenu = false }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("+ New Containerized Project", color = MaterialTheme.colorScheme.primary) },
+                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = { projMenu = false; onNewProject() }
                         )
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Switch project", modifier = Modifier.size(15.dp))
                     }
                 }
-                DropdownMenu(expanded = projMenu, onDismissRequest = { projMenu = false }) {
-                    projects.forEach { proj ->
-                        DropdownMenuItem(
-                            text = { Text(proj.name) },
-                            onClick = { onSelectProject(proj.id); projMenu = false }
+
+                if (vaultLockEnabled) {
+                    IconButton(
+                        onClick = onLockVaultNow,
+                        modifier = Modifier.size(34.dp).testTag("lock_vault_top_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = "Lock Sovereign Vault",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text("+ New Project", color = MaterialTheme.colorScheme.primary) },
-                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        onClick = { projMenu = false; onNewProject() }
-                    )
                 }
             }
         }
 
-        // Action Bar
+        // Action Bar: Chat / Tasks / v0 Preview / Container Profile / Handoff
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                onClick = onTogglePreview,
+                onClick = {
+                    onSelectPaneMode(if (paneMode == OperatorPaneMode.PREVIEW) OperatorPaneMode.CHAT else OperatorPaneMode.PREVIEW)
+                },
                 shape = MaterialTheme.shapes.small,
-                color = if (showPreviewOnPhone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = if (paneMode == OperatorPaneMode.PREVIEW) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
                 modifier = Modifier.testTag("toggle_v0_preview_button")
             ) {
@@ -397,14 +540,65 @@ private fun OperatorTopHeader(
                     Icon(
                         Icons.Default.Visibility,
                         contentDescription = "Toggle Live Preview",
-                        tint = if (showPreviewOnPhone) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                        tint = if (paneMode == OperatorPaneMode.PREVIEW) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = if (showPreviewOnPhone) "Back to Operator Chat" else "v0 Live Preview",
+                        text = if (paneMode == OperatorPaneMode.PREVIEW) "Chat" else "v0 Preview",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (showPreviewOnPhone) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                        color = if (paneMode == OperatorPaneMode.PREVIEW) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                     )
+                }
+            }
+
+            Surface(
+                onClick = {
+                    onSelectPaneMode(if (paneMode == OperatorPaneMode.TASKS) OperatorPaneMode.CHAT else OperatorPaneMode.TASKS)
+                },
+                shape = MaterialTheme.shapes.small,
+                color = if (paneMode == OperatorPaneMode.TASKS) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                modifier = Modifier.testTag("toggle_tasks_board_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Checklist,
+                        contentDescription = "Project Tasks Board",
+                        tint = if (paneMode == OperatorPaneMode.TASKS) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (paneMode == OperatorPaneMode.TASKS) "Back to Chat" else "Tasks ($taskCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (paneMode == OperatorPaneMode.TASKS) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+
+            if (activeProject != null) {
+                Surface(
+                    onClick = onOpenContainerConfig,
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.testTag("project_container_badge_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = SovereignEmerald, modifier = Modifier.size(14.dp))
+                        Text(
+                            "${activeProject.category} · ${activeProject.containerProfile.substringBefore('_')}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
 
@@ -420,23 +614,8 @@ private fun OperatorTopHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(15.dp))
-                    Text("Handoff Brief", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
-                }
-            }
-
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(Icons.Default.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(15.dp))
-                    Text("Workforce: $activeAgentCount", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(15.dp))
+                    Text("Handoff", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
             }
         }
@@ -810,4 +989,291 @@ private fun LiveV0PreviewStage(
             )
         }
     }
+}
+
+@Composable
+private fun OperatorTasksBoard(
+    activeProject: WorkspaceProjectEntity?,
+    tasks: List<WorkspaceTaskEntity>,
+    onOpenAddTask: () -> Unit,
+    onUpdateStatus: (Long, String) -> Unit,
+    onDeleteTask: (Long) -> Unit,
+    onRunWithAi: (WorkspaceTaskEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var statusFilter by remember { mutableStateOf("ALL") }
+    val visibleTasks = remember(tasks, statusFilter) {
+        if (statusFilter == "ALL") tasks else tasks.filter { it.status == statusFilter }
+    }
+
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Containerized Project Tasks (${tasks.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${activeProject?.name ?: "Workspace"} · ${activeProject?.category ?: "GENERAL"} · ${activeProject?.containerProfile ?: "STRICT_SANDBOX"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(
+                onClick = onOpenAddTask,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("add_project_task_button")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("New Task", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("ALL", "BACKLOG", "IN_PROGRESS", "AI_REVIEW", "DONE").forEach { st ->
+                FilterChip(
+                    selected = statusFilter == st,
+                    onClick = { statusFilter = st },
+                    label = { Text(st.replace('_', ' '), style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+        }
+
+        if (visibleTasks.isEmpty()) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No tasks in this container yet. Create isolated engineering tasks and tap 'Run with AI' to have your Primary Operator build them directly into this project.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(visibleTasks, key = { it.id }) { task ->
+                    val prioColor = when (task.priority) {
+                        "CRITICAL", "HIGH" -> CrimsonLock
+                        "MEDIUM" -> AmberSignal
+                        else -> ElectricCyan
+                    }
+                    val nextStatus = when (task.status) {
+                        "BACKLOG" -> "IN_PROGRESS"
+                        "IN_PROGRESS" -> "AI_REVIEW"
+                        "AI_REVIEW" -> "DONE"
+                        else -> "BACKLOG"
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = task.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StatusBeaconPill(task.priority, prioColor)
+                            }
+                            if (task.description.isNotBlank()) {
+                                Text(
+                                    text = task.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "${task.category} · ${task.status.replace('_', ' ')} · Lead: ${task.assignedAgentName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan,
+                                fontFamily = JetBrainsMonoFontFamily
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { onRunWithAi(task) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("run_task_ai_${task.id}")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.size(4.dp))
+                                        Text("Run with AI", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onUpdateStatus(task.id, nextStatus) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("-> ${nextStatus.replace('_', ' ')}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                IconButton(onClick = { onDeleteTask(task.id) }) {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = "Delete task",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddProjectTaskDialog(
+    workforce: List<WorkforceAgentEntity>,
+    onDismiss: () -> Unit,
+    onAdd: (title: String, description: String, category: String, priority: String, assignedAgent: String) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("FEATURE") }
+    var priority by remember { mutableStateOf("HIGH") }
+    var assignedAgent by remember { mutableStateOf(workforce.firstOrNull()?.name ?: "Aegis Primary Operator") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Containerized Task") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Task Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("task_title_input")
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Acceptance Criteria / Notes") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Category", style = MaterialTheme.typography.labelSmall)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("FEATURE", "BUGFIX", "SECURITY", "DEVOPS", "DESIGN", "REFACTOR").forEach { c ->
+                        FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c, style = MaterialTheme.typography.labelSmall) })
+                    }
+                }
+                Text("Priority", style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("LOW", "MEDIUM", "HIGH", "CRITICAL").forEach { p ->
+                        FilterChip(selected = priority == p, onClick = { priority = p }, label = { Text(p, style = MaterialTheme.typography.labelSmall) })
+                    }
+                }
+                if (workforce.isNotEmpty()) {
+                    Text("Assigned Specialist", style = MaterialTheme.typography.labelSmall)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        workforce.forEach { agent ->
+                            FilterChip(
+                                selected = assignedAgent == agent.name,
+                                onClick = { assignedAgent = agent.name },
+                                label = { Text(agent.name.substringBefore(' '), style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (title.isNotBlank()) onAdd(title, description, category, priority, assignedAgent) },
+                enabled = title.isNotBlank(),
+                modifier = Modifier.testTag("confirm_add_task_button")
+            ) {
+                Text("Create Task")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun ProjectContainerConfigDialog(
+    project: WorkspaceProjectEntity,
+    onDismiss: () -> Unit,
+    onSave: (category: String, containerProfile: String, vibeMode: String, tagsCsv: String) -> Unit
+) {
+    var category by remember(project.id) { mutableStateOf(project.category) }
+    var containerProfile by remember(project.id) { mutableStateOf(project.containerProfile) }
+    var vibeMode by remember(project.id) { mutableStateOf(project.vibeMode) }
+    var tagsCsv by remember(project.id) { mutableStateOf(project.tagsCsv) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Container & Vibe Settings: ${project.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Project Category", style = MaterialTheme.typography.labelMedium)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("WEB_APP", "MOBILE_ANDROID", "AI_ML", "BACKEND_API", "DEVOPS_INFRA", "CLIENT_WORK", "RESEARCH").forEach { c ->
+                        FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c.replace('_', ' '), style = MaterialTheme.typography.labelSmall) })
+                    }
+                }
+                Text("Container Isolation Profile", style = MaterialTheme.typography.labelMedium)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("STRICT_SANDBOX", "AIR_GAPPED_VAULT", "DEV_CONTAINER", "STAGING_ISOLATED").forEach { p ->
+                        FilterChip(selected = containerProfile == p, onClick = { containerProfile = p }, label = { Text(p.replace('_', ' '), style = MaterialTheme.typography.labelSmall) })
+                    }
+                }
+                Text("AI Vibe Mode", style = MaterialTheme.typography.labelMedium)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("VIBE_BUILDER", "PRODUCTION_ENGINEER", "ARCHITECT_DEEP", "RAPID_PROTOTYPE", "SECURITY_HARDEN").forEach { v ->
+                        FilterChip(selected = vibeMode == v, onClick = { vibeMode = v }, label = { Text(v.replace('_', ' '), style = MaterialTheme.typography.labelSmall) })
+                    }
+                }
+                OutlinedTextField(
+                    value = tagsCsv,
+                    onValueChange = { tagsCsv = it },
+                    label = { Text("Workspace Tags (comma-separated)") },
+                    placeholder = { Text("samsung, kotlin, prod") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(category, containerProfile, vibeMode, tagsCsv) }) {
+                Text("Apply Container Policy")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

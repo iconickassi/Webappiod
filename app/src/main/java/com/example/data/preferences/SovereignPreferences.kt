@@ -85,7 +85,14 @@ data class SovereignSettings(
     val backupEmailRelayToken: String = "",
     val allowEmailRelayEgress: Boolean = false,
     val samsungBackupFolderUri: String = "",
-    val samsungBackupFolderLabel: String = "Documents/AegisBackups (App Vault)"
+    val samsungBackupFolderLabel: String = "Documents/AegisBackups (App Vault)",
+    // Sovereign Secure Vault Login & Lock Policy
+    val vaultLockEnabled: Boolean = false,
+    val vaultOperatorName: String = "Sovereign Commander",
+    val vaultPassphraseSalt: String = "",
+    val vaultPassphraseHash: String = "",
+    val vaultAutoLockOnBackground: Boolean = true,
+    val vaultDeviceCredentialEnabled: Boolean = true
 ) {
     companion object {
         const val DEFAULT_MASTER_SYSTEM_PROMPT =
@@ -146,6 +153,13 @@ class SovereignPreferencesRepository(private val context: Context) {
         val ALLOW_EMAIL_RELAY = booleanPreferencesKey("backup_allow_email_relay")
         val SAMSUNG_FOLDER_URI = stringPreferencesKey("backup_samsung_folder_uri")
         val SAMSUNG_FOLDER_LABEL = stringPreferencesKey("backup_samsung_folder_label")
+        // Sovereign Secure Vault Login
+        val VAULT_LOCK_ENABLED = booleanPreferencesKey("vault_lock_enabled")
+        val VAULT_OPERATOR_NAME = stringPreferencesKey("vault_operator_name")
+        val VAULT_PASS_SALT = stringPreferencesKey("vault_pass_salt")
+        val VAULT_PASS_HASH = stringPreferencesKey("vault_pass_hash")
+        val VAULT_AUTO_LOCK_BG = booleanPreferencesKey("vault_auto_lock_bg")
+        val VAULT_DEVICE_CRED = booleanPreferencesKey("vault_device_cred")
     }
 
     val settingsFlow: Flow<SovereignSettings> = context.sovereignDataStore.data.map { prefs ->
@@ -208,7 +222,13 @@ class SovereignPreferencesRepository(private val context: Context) {
             backupEmailRelayToken = prefs[Keys.BACKUP_RELAY_TOKEN] ?: "",
             allowEmailRelayEgress = prefs[Keys.ALLOW_EMAIL_RELAY] ?: false,
             samsungBackupFolderUri = prefs[Keys.SAMSUNG_FOLDER_URI] ?: "",
-            samsungBackupFolderLabel = prefs[Keys.SAMSUNG_FOLDER_LABEL] ?: "Documents/AegisBackups (App Vault)"
+            samsungBackupFolderLabel = prefs[Keys.SAMSUNG_FOLDER_LABEL] ?: "Documents/AegisBackups (App Vault)",
+            vaultLockEnabled = prefs[Keys.VAULT_LOCK_ENABLED] ?: false,
+            vaultOperatorName = prefs[Keys.VAULT_OPERATOR_NAME]?.ifBlank { "Sovereign Commander" } ?: "Sovereign Commander",
+            vaultPassphraseSalt = prefs[Keys.VAULT_PASS_SALT] ?: "",
+            vaultPassphraseHash = prefs[Keys.VAULT_PASS_HASH] ?: "",
+            vaultAutoLockOnBackground = prefs[Keys.VAULT_AUTO_LOCK_BG] ?: true,
+            vaultDeviceCredentialEnabled = prefs[Keys.VAULT_DEVICE_CRED] ?: true
         )
     }
 
@@ -343,6 +363,32 @@ class SovereignPreferencesRepository(private val context: Context) {
             it[Keys.DESIGN_ACCENT] = design.accentHex
             it[Keys.DESIGN_FONT] = design.fontOption.name
             it[Keys.DESIGN_CORNERS] = design.cornerStyle.name
+        }
+    }
+
+    suspend fun saveVaultPassphrase(
+        operatorName: String,
+        saltB64: String,
+        hashB64: String,
+        lockEnabled: Boolean
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.VAULT_OPERATOR_NAME] = operatorName.trim().ifBlank { "Sovereign Commander" }
+            it[Keys.VAULT_PASS_SALT] = saltB64
+            it[Keys.VAULT_PASS_HASH] = hashB64
+            it[Keys.VAULT_LOCK_ENABLED] = lockEnabled
+        }
+    }
+
+    suspend fun updateVaultLockPolicy(
+        lockEnabled: Boolean,
+        autoLockOnBackground: Boolean,
+        deviceCredentialEnabled: Boolean
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.VAULT_LOCK_ENABLED] = lockEnabled
+            it[Keys.VAULT_AUTO_LOCK_BG] = autoLockOnBackground
+            it[Keys.VAULT_DEVICE_CRED] = deviceCredentialEnabled
         }
     }
 }

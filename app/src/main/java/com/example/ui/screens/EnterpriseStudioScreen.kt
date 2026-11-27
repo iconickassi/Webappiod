@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Psychology
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.AiTraceEventEntity
 import com.example.data.local.BackupExportRecordEntity
+import com.example.data.local.CryptoAuditLedgerEntity
 import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.GitHubAccountEntity
 import com.example.data.local.LocalRuntimeAssetEntity
@@ -80,7 +82,9 @@ import com.example.data.local.WorkspaceSnapshotEntity
 import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.ReasoningEffortLevel
 import com.example.data.preferences.SovereignSettings
+import com.example.data.repository.LedgerVerificationReport
 import com.example.engine.integrations.GitHubRepoSummary
+import com.example.engine.security.SovereignCryptoVault
 import com.example.ui.components.AiEngineAndUploadPanel
 import com.example.ui.components.AiTracingAndBackupsPanel
 import com.example.ui.components.DesignStudioPanel
@@ -115,6 +119,8 @@ fun EnterpriseStudioScreen(
     settings: SovereignSettings,
     snapshots: List<WorkspaceSnapshotEntity>,
     auditLogs: List<SecurityAuditEntity>,
+    cryptoLedger: List<CryptoAuditLedgerEntity>,
+    ledgerVerification: LedgerVerificationReport?,
     runtimeAssets: List<LocalRuntimeAssetEntity>,
     aiTraces: List<AiTraceEventEntity>,
     backupExports: List<BackupExportRecordEntity>,
@@ -161,6 +167,7 @@ fun EnterpriseStudioScreen(
     ) -> Unit,
     onPickSamsungBackupFolder: () -> Unit,
     onExportTracesNow: () -> Unit,
+    onTriggerWorkManagerNow: () -> Unit,
     onShareLatestToProtonMail: () -> Unit,
     onClearAiTraces: () -> Unit,
     onSaveGitHubAccount: (GitHubAccountEntity) -> Unit,
@@ -182,6 +189,10 @@ fun EnterpriseStudioScreen(
     onImportFile: () -> Unit,
     onExportZip: () -> Unit,
     onClearAuditLogs: () -> Unit,
+    onVerifyCryptoLedger: () -> Unit,
+    onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
+    onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
+    onLockVaultNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var activeSection by remember { mutableStateOf(EnterpriseSection.AI_ENGINE_UPLOAD) }
@@ -253,6 +264,7 @@ fun EnterpriseStudioScreen(
                                 onSaveBackupSchedule = onSaveBackupSchedule,
                                 onPickSamsungBackupFolder = onPickSamsungBackupFolder,
                                 onExportTracesNow = onExportTracesNow,
+                                onTriggerWorkManagerNow = onTriggerWorkManagerNow,
                                 onShareLatestToProtonMail = onShareLatestToProtonMail,
                                 onClearAiTraces = onClearAiTraces
                             )
@@ -439,6 +451,8 @@ fun EnterpriseStudioScreen(
                                 settings = settings,
                                 snapshots = snapshots,
                                 auditLogs = auditLogs,
+                                cryptoLedger = cryptoLedger,
+                                ledgerVerification = ledgerVerification,
                                 discoveredModels = discoveredModels,
                                 discoveryStatus = discoveryStatus,
                                 onSetAirGap = onSetAirGap,
@@ -447,7 +461,11 @@ fun EnterpriseStudioScreen(
                                 onDiscoverModels = onDiscoverModels,
                                 onUpdateEditorPrefs = onUpdateEditorPrefs,
                                 onRestoreSnapshot = onRestoreSnapshot,
-                                onClearAuditLogs = onClearAuditLogs
+                                onClearAuditLogs = onClearAuditLogs,
+                                onVerifyCryptoLedger = onVerifyCryptoLedger,
+                                onSetupVaultPassphrase = onSetupVaultPassphrase,
+                                onUpdateVaultLockPolicy = onUpdateVaultLockPolicy,
+                                onLockVaultNow = onLockVaultNow
                             )
                         }
                     }
@@ -523,10 +541,10 @@ private fun GitHubAndDeploySection(
                 ) {
                     Icon(Icons.Default.Hub, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Column {
-                        Text("Multi-Account GitHub Vault (${githubAccounts.size})", style = MaterialTheme.typography.titleMedium)
+                        Text("Multi-Provider Encrypted Git Vault (${githubAccounts.size})", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            if (settings.airGapEnforced) "Master Air-Gap is ON — all outbound GitHub traffic is hard-blocked."
-                            else "Add unlimited GitHub accounts and bind each project to its own dedicated identity.",
+                            if (settings.airGapEnforced) "Master Air-Gap is ON — all outbound Git traffic is hard-blocked."
+                            else "GitHub, GitLab, Gitea, Forgejo, Bitbucket & custom Git tokens encrypted with Android Keystore AES-256-GCM.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -597,19 +615,27 @@ private fun GitHubAndDeploySection(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(acc.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        StatusBeaconPill(acc.providerType, ElectricCyan)
                                         if (isAssignedToActive) {
                                             StatusBeaconPill("PROJECT ACTIVE", MaterialTheme.colorScheme.primary)
                                         }
                                     }
                                     val handle = acc.verifiedLogin.ifBlank { acc.username }
+                                    val tokenBadge = SovereignCryptoVault.tokenProtectionBadge(acc.personalAccessToken)
                                     Text(
                                         buildString {
                                             append(if (handle.isNotBlank()) "@$handle" else "Unverified identity")
                                             if (acc.defaultOwner.isNotBlank()) append(" · owner: ${acc.defaultOwner}")
-                                            append(if (acc.personalAccessToken.isNotBlank()) " · PAT sealed" else " · No PAT")
+                                            append(" · $tokenBadge")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        acc.apiBaseUrl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ElectricCyan.copy(alpha = 0.85f),
+                                        fontFamily = JetBrainsMonoFontFamily
                                     )
                                 }
                                 StatusBeaconPill(
@@ -855,6 +881,8 @@ private fun ZeroTrustAndLlmSection(
     settings: SovereignSettings,
     snapshots: List<WorkspaceSnapshotEntity>,
     auditLogs: List<SecurityAuditEntity>,
+    cryptoLedger: List<CryptoAuditLedgerEntity>,
+    ledgerVerification: LedgerVerificationReport?,
     discoveredModels: List<String>,
     discoveryStatus: String?,
     onSetAirGap: (Boolean) -> Unit,
@@ -863,7 +891,11 @@ private fun ZeroTrustAndLlmSection(
     onDiscoverModels: () -> Unit,
     onUpdateEditorPrefs: (Int, Boolean, Boolean) -> Unit,
     onRestoreSnapshot: (Long) -> Unit,
-    onClearAuditLogs: () -> Unit
+    onClearAuditLogs: () -> Unit,
+    onVerifyCryptoLedger: () -> Unit,
+    onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
+    onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
+    onLockVaultNow: () -> Unit
 ) {
     var selectedProvider by remember(settings.llmProvider) { mutableStateOf(settings.llmProvider) }
     var endpointUrl by remember(settings.llmEndpointUrl) { mutableStateOf(settings.llmEndpointUrl) }
@@ -871,9 +903,130 @@ private fun ZeroTrustAndLlmSection(
     var bearerToken by remember(settings.llmBearerToken) { mutableStateOf(settings.llmBearerToken) }
     var allowlist by remember(settings.hostAllowlist) { mutableStateOf(settings.hostAllowlist) }
     var fontSlider by remember(settings.editorFontSizeSp) { mutableFloatStateOf(settings.editorFontSizeSp.toFloat()) }
+    var vaultOperatorName by remember(settings.vaultOperatorName) { mutableStateOf(settings.vaultOperatorName) }
+    var vaultPass1 by remember { mutableStateOf("") }
+    var vaultPass2 by remember { mutableStateOf("") }
+    var ledgerFilter by remember { mutableStateOf("ALL") }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Sovereign Vault Login & Passphrase Protection
+        SovereignCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("Sovereign Vault Login & Lock", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Local PBKDF2-SHA256 passphrase + Samsung biometrics/PIN lock with 0 cloud accounts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                StatusBeaconPill(
+                    label = if (settings.vaultLockEnabled) "LOCKED GATE ON" else "UNLOCKED",
+                    accentColor = if (settings.vaultLockEnabled) SovereignEmerald else AmberSignal
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = vaultOperatorName,
+                onValueChange = { vaultOperatorName = it },
+                label = { Text("Commander / Operator Identity") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("vault_operator_name_input")
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = vaultPass1,
+                onValueChange = { vaultPass1 = it },
+                label = {
+                    Text(
+                        if (settings.vaultPassphraseHash.isNotBlank()) "New Vault Passphrase (min 6 chars)"
+                        else "Create Vault Passphrase (min 6 chars)"
+                    )
+                },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("vault_setup_pass1_input")
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = vaultPass2,
+                onValueChange = { vaultPass2 = it },
+                label = { Text("Confirm Vault Passphrase") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("vault_setup_pass2_input")
+            )
+            if (vaultPass2.isNotEmpty() && vaultPass1 != vaultPass2) {
+                Spacer(Modifier.height(4.dp))
+                Text("Passphrases do not match", style = MaterialTheme.typography.labelSmall, color = CrimsonLock)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        onSetupVaultPassphrase(vaultOperatorName, vaultPass1, true)
+                        vaultPass1 = ""
+                        vaultPass2 = ""
+                    },
+                    enabled = vaultPass1.length >= 6 && vaultPass1 == vaultPass2,
+                    modifier = Modifier.weight(1f).testTag("save_vault_passphrase_button")
+                ) {
+                    Text("Seal Passphrase & Enable Lock")
+                }
+                if (settings.vaultLockEnabled && settings.vaultPassphraseHash.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = onLockVaultNow,
+                        modifier = Modifier.testTag("lock_vault_now_settings_button")
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Lock Now")
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Require Login on App Launch", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = settings.vaultLockEnabled,
+                    onCheckedChange = {
+                        onUpdateVaultLockPolicy(it, settings.vaultAutoLockOnBackground, settings.vaultDeviceCredentialEnabled)
+                    },
+                    modifier = Modifier.testTag("vault_lock_enabled_switch")
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Auto-Lock When App Moves to Background", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = settings.vaultAutoLockOnBackground,
+                    onCheckedChange = {
+                        onUpdateVaultLockPolicy(settings.vaultLockEnabled, it, settings.vaultDeviceCredentialEnabled)
+                    }
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Allow Samsung Biometrics / Device PIN Unlock", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = settings.vaultDeviceCredentialEnabled,
+                    onCheckedChange = {
+                        onUpdateVaultLockPolicy(settings.vaultLockEnabled, settings.vaultAutoLockOnBackground, it)
+                    }
+                )
+            }
+        }
+
         // Air-Gap Switch
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -999,10 +1152,127 @@ private fun ZeroTrustAndLlmSection(
             }
         }
 
-        // Zero-Trust Audit Ledger
+        // Append-Only Cryptographic Audit Ledger (SHA-256 Hash Chain)
+        SovereignCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Cryptographic Audit Ledger (${cryptoLedger.size})", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Append-only local Room SHA-256 hash chain recording agent actions, file diffs, model calls, Git credentials & exports.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val isIntact = ledgerVerification?.isIntact != false
+                StatusBeaconPill(
+                    label = if (isIntact) "CHAIN INTACT" else "TAMPER ALERT",
+                    accentColor = if (isIntact) SovereignEmerald else CrimsonLock
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Head: ${(ledgerVerification?.headHash ?: cryptoLedger.firstOrNull()?.entryHash ?: "GENESIS").take(16)}...",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = ElectricCyan
+                )
+                OutlinedButton(
+                    onClick = onVerifyCryptoLedger,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("verify_crypto_ledger_button")
+                ) {
+                    Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text("Verify SHA-256 Chain", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("ALL", "AGENT_ACTION", "FILE_CHANGE", "MODEL_INTERACTION", "GIT_CREDENTIAL", "AUTH_VAULT", "BACKUP_EXPORT").forEach { kind ->
+                    FilterChip(
+                        selected = ledgerFilter == kind,
+                        onClick = { ledgerFilter = kind },
+                        label = { Text(kind.replace('_', ' '), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            val visibleBlocks = remember(cryptoLedger, ledgerFilter) {
+                if (ledgerFilter == "ALL") cryptoLedger.take(25)
+                else cryptoLedger.filter { it.eventType == ledgerFilter }.take(25)
+            }
+            if (visibleBlocks.isEmpty()) {
+                Text(
+                    "No cryptographic blocks match this filter yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    visibleBlocks.forEach { block ->
+                        val tint = when (block.verdict) {
+                            "DENY", "ERROR" -> CrimsonLock
+                            "ALLOW" -> SovereignEmerald
+                            else -> ElectricCyan
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .background(MaterialTheme.colorScheme.background)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+                                .padding(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "#${block.sequenceNumber} · ${block.eventType} · ${block.actor}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "${timeFormat.format(Date(block.timestamp))} · ${block.verdict}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = tint
+                                )
+                            }
+                            Text(
+                                "${block.target} — ${block.payloadSummary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "prev:${block.previousEntryHash.take(10)} -> sha:${block.entryHash.take(16)}",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                color = ElectricCyan.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Zero-Trust Security Event Log
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Zero-Trust Audit Ledger (${auditLogs.size})", style = MaterialTheme.typography.titleMedium)
+                Text("Zero-Trust Security Event Log (${auditLogs.size})", style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = onClearAuditLogs) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = "Clear audit logs")
                 }

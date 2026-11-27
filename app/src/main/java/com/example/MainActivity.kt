@@ -1,5 +1,7 @@
 package com.example
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -43,6 +45,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.IdeDestination
@@ -60,6 +66,7 @@ import com.example.ui.IdeViewModel
 import com.example.ui.screens.AiOpsScreen
 import com.example.ui.screens.EnterpriseStudioScreen
 import com.example.ui.screens.OperatorScreen
+import com.example.ui.screens.VaultLockScreen
 import com.example.ui.screens.WebBridgeScreen
 import com.example.ui.screens.WorkspaceScreen
 import com.example.ui.theme.AegisIdeTheme
@@ -93,6 +100,12 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val snapshots by viewModel.snapshots.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val cryptoLedger by viewModel.cryptoLedger.collectAsStateWithLifecycle()
+    val ledgerVerification by viewModel.ledgerVerification.collectAsStateWithLifecycle()
+    val projectTasks by viewModel.projectTasks.collectAsStateWithLifecycle()
+    val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
+    val vaultAuthError by viewModel.vaultAuthError.collectAsStateWithLifecycle()
+    val vaultLockoutUntilMs by viewModel.vaultLockoutUntilMs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val webState by viewModel.webServerState.collectAsStateWithLifecycle()
     val editorBuffer by viewModel.editorBuffer.collectAsStateWithLifecycle()
@@ -124,6 +137,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val latestBackupShareUri by viewModel.latestBackupShareUri.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentDestination by rememberSaveable { mutableStateOf(IdeDestination.OPERATOR) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -133,6 +147,52 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeSnackbar()
         }
+    }
+
+    // Auto-lock Sovereign Vault when app moves to background
+    DisposableEffect(lifecycleOwner, settings.vaultLockEnabled, settings.vaultAutoLockOnBackground) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && settings.vaultLockEnabled && settings.vaultAutoLockOnBackground) {
+                viewModel.lockVaultNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Samsung / Android device PIN & Biometrics unlock launcher (zero extra permissions)
+    val keyguardManager = remember(context) {
+        context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    }
+    val deviceCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.unlockVaultWithDeviceCredential()
+        }
+    }
+
+    val requiresVaultUnlock = settings.vaultLockEnabled && settings.vaultPassphraseHash.isNotBlank() && !isVaultUnlocked
+    if (requiresVaultUnlock) {
+        val canUseDeviceCred = settings.vaultDeviceCredentialEnabled && (keyguardManager?.isDeviceSecure == true)
+        VaultLockScreen(
+            operatorName = settings.vaultOperatorName,
+            authError = vaultAuthError,
+            lockoutUntilMs = vaultLockoutUntilMs,
+            canUseDeviceCredential = canUseDeviceCred,
+            onUnlockWithPassphrase = viewModel::unlockVaultWithPassphrase,
+            onRequestDeviceCredentialUnlock = {
+                @Suppress("DEPRECATION")
+                val intent = keyguardManager?.createConfirmDeviceCredentialIntent(
+                    "Unlock Aegis Sovereign Vault",
+                    "Verify your Samsung device credentials to access workspaces and encrypted tokens."
+                )
+                if (intent != null) {
+                    deviceCredentialLauncher.launch(intent)
+                }
+            }
+        )
+        return
     }
 
     BackHandler(enabled = currentDestination != IdeDestination.OPERATOR) {
@@ -238,6 +298,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             activeAccount = activeAccount,
                             projects = projects,
                             activeProject = activeProject,
+                            projectTasks = projectTasks,
                             workforce = workforce,
                             messages = operatorMessages,
                             pendingAttachments = pendingAttachments,
@@ -248,6 +309,16 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onSelectAccount = viewModel::selectAccount,
                             onSelectProject = viewModel::selectProject,
                             onCreateProject = viewModel::createProject,
+                            onCreateContainerizedProject = { name, desc, tmpl, cat, container, vibe ->
+                                viewModel.createProject(name, desc, tmpl, cat, container, vibe)
+                            },
+                            onSelectVibeMode = viewModel::setActiveProjectVibeMode,
+                            onUpdateProjectContainer = viewModel::updateActiveProjectContainer,
+                            onAddTask = viewModel::upsertProjectTask,
+                            onUpdateTaskStatus = viewModel::updateTaskStatus,
+                            onDeleteTask = viewModel::deleteProjectTask,
+                            onRunTaskWithAi = viewModel::dispatchTaskToOperator,
+                            onLockVaultNow = viewModel::lockVaultNow,
                             onPickUploadFiles = { multiFileUploadLauncher.launch(arrayOf("*/*")) },
                             onRemoveAttachment = viewModel::removePendingAttachment,
                             onSendCommand = viewModel::sendOperatorCommand,
@@ -346,6 +417,8 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             settings = settings,
                             snapshots = snapshots,
                             auditLogs = auditLogs,
+                            cryptoLedger = cryptoLedger,
+                            ledgerVerification = ledgerVerification,
                             runtimeAssets = runtimeAssets,
                             aiTraces = aiTraces,
                             backupExports = backupExports,
@@ -372,6 +445,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onSaveBackupSchedule = viewModel::saveBackupScheduleConfig,
                             onPickSamsungBackupFolder = { samsungBackupFolderLauncher.launch(null) },
                             onExportTracesNow = { viewModel.exportTracesBackupNow() },
+                            onTriggerWorkManagerNow = viewModel::triggerWorkManagerBackupNow,
                             onShareLatestToProtonMail = {
                                 val existingUri = latestBackupShareUri
                                 if (existingUri != null) {
@@ -404,7 +478,11 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                                 val slug = activeProjectName.lowercase().replace(Regex("[^a-z0-9]+"), "_")
                                 exportZipLauncher.launch("${slug}_handoff.zip")
                             },
-                            onClearAuditLogs = viewModel::clearAuditLogs
+                            onClearAuditLogs = viewModel::clearAuditLogs,
+                            onVerifyCryptoLedger = viewModel::verifyCryptoLedgerIntegrity,
+                            onSetupVaultPassphrase = viewModel::setupOrUpdateVaultPassphrase,
+                            onUpdateVaultLockPolicy = viewModel::updateVaultLockPolicy,
+                            onLockVaultNow = viewModel::lockVaultNow
                         )
                     }
                 }
@@ -416,17 +494,17 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
 private fun launchProtonMailBackupShare(context: Context, recipient: String, archiveUri: Uri) {
     val cleanRecipient = recipient.trim().ifBlank { "iconickass@proton.me" }
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/markdown"
+        type = "application/zip"
         putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanRecipient))
-        putExtra(Intent.EXTRA_SUBJECT, "Aegis Sovereign IDE — AI Thinking Traces & Transcript Backup")
+        putExtra(Intent.EXTRA_SUBJECT, "Aegis Sovereign IDE — Compressed Audit Ledger, AI Traces & File Backup (.zip)")
         putExtra(
             Intent.EXTRA_TEXT,
-            "Attached is the full behind-the-scenes AI thinking, monitoring, and transcript backup archive from Aegis Sovereign IDE."
+            "Attached is the compressed sovereign backup archive containing your SHA-256 cryptographic audit ledger, full AI thinking traces, and recent project file changes."
         )
         putExtra(Intent.EXTRA_STREAM, archiveUri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     runCatching {
-        context.startActivity(Intent.createChooser(sendIntent, "Send Trace Backup to $cleanRecipient"))
+        context.startActivity(Intent.createChooser(sendIntent, "Send Compressed ZIP Backup to $cleanRecipient"))
     }
 }

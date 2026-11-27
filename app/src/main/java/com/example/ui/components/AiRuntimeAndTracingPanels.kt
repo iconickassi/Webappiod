@@ -457,6 +457,7 @@ fun AiTracingAndBackupsPanel(
     ) -> Unit,
     onPickSamsungBackupFolder: () -> Unit,
     onExportTracesNow: () -> Unit,
+    onTriggerWorkManagerNow: () -> Unit,
     onShareLatestToProtonMail: () -> Unit,
     onClearAiTraces: () -> Unit,
     modifier: Modifier = Modifier
@@ -502,7 +503,7 @@ fun AiTracingAndBackupsPanel(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Automatically exports full AI thinking traces, prompts, and transcripts every ${intervalHours} hours to your dedicated Samsung phone folder and ${emailRecipient.ifBlank { "iconickass@proton.me" }}.",
+                "Android WorkManager automatically compresses your SHA-256 audit ledger, full AI thinking traces, and recent workspace file changes into a .zip archive every ${intervalHours} hours — saving to your dedicated Samsung phone folder and triggering secure HTTPS external transmission to ${emailRecipient.ifBlank { "iconickass@proton.me" }}.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -630,7 +631,7 @@ fun AiTracingAndBackupsPanel(
                         Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                     Spacer(Modifier.size(6.dp))
-                    Text("Export Now", style = MaterialTheme.typography.labelMedium)
+                    Text("Export ZIP Now", style = MaterialTheme.typography.labelMedium)
                 }
                 Button(
                     onClick = onShareLatestToProtonMail,
@@ -639,8 +640,18 @@ fun AiTracingAndBackupsPanel(
                 ) {
                     Icon(Icons.Default.Mail, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text(if (hasShareableArchive) "Email Proton" else "Export & Email", style = MaterialTheme.typography.labelMedium)
+                    Text(if (hasShareableArchive) "Email ZIP" else "Export & Email", style = MaterialTheme.typography.labelMedium)
                 }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onTriggerWorkManagerNow,
+                enabled = !isBackupBusy,
+                modifier = Modifier.fillMaxWidth().testTag("trigger_workmanager_backup_button")
+            ) {
+                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Run WorkManager Background ZIP Task Now", style = MaterialTheme.typography.labelMedium)
             }
 
             if (backupExports.isNotEmpty()) {

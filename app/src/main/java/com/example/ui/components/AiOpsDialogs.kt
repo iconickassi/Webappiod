@@ -300,24 +300,64 @@ fun GitHubAccountEditorDialog(
     onDismiss: () -> Unit,
     onSave: (GitHubAccountEntity) -> Unit
 ) {
+    val providers = listOf(
+        "GITHUB" to "https://api.github.com",
+        "GITLAB" to "https://gitlab.com/api/v4",
+        "GITEA" to "https://codeberg.org/api/v1",
+        "FORGEJO" to "https://codeberg.org/api/v1",
+        "BITBUCKET" to "https://api.bitbucket.org/2.0",
+        "CUSTOM_GIT" to "https://git.yourdomain.com/api/v1"
+    )
+    var providerType by remember(existing) { mutableStateOf(existing?.providerType ?: "GITHUB") }
+    var apiBaseUrl by remember(existing) { mutableStateOf(existing?.apiBaseUrl ?: "https://api.github.com") }
     var label by remember(existing) { mutableStateOf(existing?.label ?: "") }
     var username by remember(existing) { mutableStateOf(existing?.username ?: "") }
     var defaultOwner by remember(existing) { mutableStateOf(existing?.defaultOwner ?: "") }
-    var pat by remember(existing) { mutableStateOf(existing?.personalAccessToken ?: "") }
+    // Never render encrypted ciphertext back into the text box; leave blank on edit to preserve sealed token
+    var newPat by remember(existing) { mutableStateOf("") }
     var allowEgress by remember(existing) { mutableStateOf(existing?.allowEgress ?: false) }
+    val hasExistingToken = !existing?.personalAccessToken.isNullOrBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Add GitHub Account" else "Edit '${existing.label}'") },
+        title = { Text(if (existing == null) "Add Encrypted Git Account" else "Edit '${existing.label}'") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "Add as many isolated GitHub identities as you need (Personal, Work, Client A, Org Prod, etc.). Assign each project its own dedicated account — agents never mix tokens across projects.",
+                    "Add unlimited isolated GitHub, GitLab, Gitea, Forgejo, Bitbucket, or self-hosted Git identities. " +
+                        "Tokens are encrypted at rest with Android Keystore AES-256-GCM and strictly bound per project.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text("Git Provider", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    providers.forEach { (type, defaultUrl) ->
+                        FilterChip(
+                            selected = providerType == type,
+                            onClick = {
+                                providerType = type
+                                apiBaseUrl = defaultUrl
+                            },
+                            label = { Text(type.replace('_', ' '), style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("git_provider_chip_$type")
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = apiBaseUrl,
+                    onValueChange = { apiBaseUrl = it },
+                    label = { Text("HTTPS Provider API Base URL") },
+                    placeholder = { Text("https://api.github.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("git_api_base_input")
                 )
 
                 OutlinedTextField(
@@ -331,7 +371,7 @@ fun GitHubAccountEditorDialog(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("GitHub Username / Handle (optional)") },
+                    label = { Text("Git Username / Handle (optional)") },
                     placeholder = { Text("octocat") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("github_account_username_input")
@@ -340,16 +380,22 @@ fun GitHubAccountEditorDialog(
                 OutlinedTextField(
                     value = defaultOwner,
                     onValueChange = { defaultOwner = it },
-                    label = { Text("Default Org / Owner Namespace (optional)") },
+                    label = { Text("Default Org / Namespace (optional)") },
                     placeholder = { Text("my-org-or-user") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
-                    value = pat,
-                    onValueChange = { pat = it },
-                    label = { Text("Personal Access Token (stored strictly locally)") },
+                    value = newPat,
+                    onValueChange = { newPat = it },
+                    label = {
+                        Text(
+                            if (hasExistingToken) "Replace Personal Access Token (leave blank to keep AES-256-GCM token)"
+                            else "Personal Access Token (AES-256-GCM hardware encrypted)"
+                        )
+                    },
+                    placeholder = { Text(if (hasExistingToken) "•••••••• (Hardware Encrypted)" else "ghp_... / glpat-...") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("github_account_pat_input")
@@ -361,7 +407,7 @@ fun GitHubAccountEditorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Authorize TLS Egress to api.github.com", style = MaterialTheme.typography.bodySmall)
+                        Text("Authorize TLS Egress to Provider", style = MaterialTheme.typography.bodySmall)
                         Text(
                             "OFF by default. Master Air-Gap still overrides this when ON.",
                             style = MaterialTheme.typography.labelSmall,
@@ -380,27 +426,32 @@ fun GitHubAccountEditorDialog(
             Button(
                 onClick = {
                     val cleanLabel = label.trim().ifBlank {
-                        username.trim().ifBlank { "GitHub Account" }
+                        username.trim().ifBlank { "$providerType Account" }
                     }
+                    val tokenToStore = if (newPat.isNotBlank()) newPat.trim() else existing?.personalAccessToken.orEmpty()
                     val entity = (existing ?: GitHubAccountEntity(
                         enterpriseAccountId = enterpriseAccountId,
+                        providerType = providerType,
+                        apiBaseUrl = apiBaseUrl.trim(),
                         label = cleanLabel,
-                        personalAccessToken = pat.trim()
+                        personalAccessToken = tokenToStore
                     )).copy(
                         enterpriseAccountId = enterpriseAccountId,
+                        providerType = providerType,
+                        apiBaseUrl = apiBaseUrl.trim(),
                         label = cleanLabel,
                         username = username.trim().removePrefix("@"),
                         defaultOwner = defaultOwner.trim().removePrefix("@"),
-                        personalAccessToken = pat.trim(),
+                        personalAccessToken = tokenToStore,
                         allowEgress = allowEgress
                     )
                     onSave(entity)
                     onDismiss()
                 },
-                enabled = pat.isNotBlank() || label.isNotBlank(),
+                enabled = newPat.isNotBlank() || hasExistingToken || label.isNotBlank(),
                 modifier = Modifier.testTag("save_github_account_button")
             ) {
-                Text("Save Account")
+                Text("Seal & Save")
             }
         },
         dismissButton = {

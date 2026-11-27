@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -205,23 +206,53 @@ fun SandboxedWebPreview(
 @Composable
 fun NewProjectDialog(
     onDismiss: () -> Unit,
-    onCreate: (name: String, description: String, templateType: String) -> Unit
+    onCreate: (name: String, description: String, templateType: String) -> Unit,
+    onCreateContainerized: ((name: String, description: String, templateType: String, category: String, containerProfile: String, vibeMode: String) -> Unit)? = null
 ) {
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var template by remember { mutableStateOf("WEB_APP") }
+    var category by remember { mutableStateOf("WEB_APP") }
+    var containerProfile by remember { mutableStateOf("STRICT_SANDBOX") }
+    var vibeMode by remember { mutableStateOf("VIBE_BUILDER") }
+
     val templates = listOf(
         "WEB_APP" to "Web App",
         "KOTLIN_ANDROID" to "Kotlin Core",
         "PYTHON_AGENT" to "Python",
         "BLANK" to "Blank"
     )
+    val categories = listOf(
+        "WEB_APP" to "Web App",
+        "MOBILE_ANDROID" to "Android",
+        "AI_ML" to "AI / ML",
+        "BACKEND_API" to "Backend API",
+        "DEVOPS_INFRA" to "DevOps",
+        "CLIENT_WORK" to "Client Work",
+        "RESEARCH" to "Research"
+    )
+    val containers = listOf(
+        "STRICT_SANDBOX" to "Strict Sandbox",
+        "AIR_GAPPED_VAULT" to "Air-Gapped Vault",
+        "DEV_CONTAINER" to "Dev Container",
+        "STAGING_ISOLATED" to "Isolated Staging"
+    )
+    val vibes = listOf(
+        "VIBE_BUILDER" to "Vibe Builder",
+        "PRODUCTION_ENGINEER" to "Prod Engineer",
+        "ARCHITECT_DEEP" to "Deep Architect",
+        "RAPID_PROTOTYPE" to "Rapid Prototype",
+        "SECURITY_HARDEN" to "Security Harden"
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Sovereign Workspace") },
+        title = { Text("New Containerized Workspace") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -238,16 +269,55 @@ fun NewProjectDialog(
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Template", style = MaterialTheme.typography.labelLarge)
+                Text("Starter Template", style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     templates.forEach { (id, label) ->
                         FilterChip(
                             selected = template == id,
                             onClick = { template = id },
-                            label = { Text(label) }
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Text("Project Category", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { (id, label) ->
+                        FilterChip(
+                            selected = category == id,
+                            onClick = { category = id },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Text("Container Isolation Profile", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    containers.forEach { (id, label) ->
+                        FilterChip(
+                            selected = containerProfile == id,
+                            onClick = { containerProfile = id },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Text("AI Vibe Mode", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    vibes.forEach { (id, label) ->
+                        FilterChip(
+                            selected = vibeMode == id,
+                            onClick = { vibeMode = id },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }
@@ -257,7 +327,11 @@ fun NewProjectDialog(
             Button(
                 onClick = {
                     if (name.isNotBlank()) {
-                        onCreate(name, description, template)
+                        if (onCreateContainerized != null) {
+                            onCreateContainerized(name, description, template, category, containerProfile, vibeMode)
+                        } else {
+                            onCreate(name, description, template)
+                        }
                         onDismiss()
                     }
                 },

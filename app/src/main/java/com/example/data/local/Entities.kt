@@ -57,6 +57,10 @@ data class WorkspaceProjectEntity(
     val name: String,
     val description: String,
     val templateType: String,
+    val category: String = "GENERAL", // GENERAL, WEB_APP, MOBILE_ANDROID, AI_ML, BACKEND_API, DEVOPS_INFRA, CLIENT_WORK, RESEARCH
+    val containerProfile: String = "STRICT_SANDBOX", // STRICT_SANDBOX, AIR_GAPPED_VAULT, DEV_CONTAINER, STAGING_ISOLATED
+    val vibeMode: String = "PRODUCTION_ENGINEER", // VIBE_BUILDER, PRODUCTION_ENGINEER, ARCHITECT_DEEP, RAPID_PROTOTYPE, SECURITY_HARDEN
+    val tagsCsv: String = "",
     val githubRepo: String = "",
     val githubBranch: String = "main",
     val assignedGithubAccountId: Long? = null,
@@ -257,11 +261,13 @@ data class ConnectedPlatformEntity(
 data class GitHubAccountEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val enterpriseAccountId: Long,
-    val label: String, // e.g., "Personal", "Client Alpha", "Work Org"
+    val label: String, // e.g., "Personal", "Client Alpha", "Work GitLab"
+    val providerType: String = "GITHUB", // GITHUB, GITLAB, GITEA, FORGEJO, BITBUCKET, CUSTOM_GIT
+    val apiBaseUrl: String = "https://api.github.com",
     val username: String = "", // handle or @login
     val defaultOwner: String = "", // default owner/org slug
-    val personalAccessToken: String, // stored strictly on-device, masked in UI
-    val allowEgress: Boolean = false, // explicit zero-trust opt-in per GitHub account
+    val personalAccessToken: String, // encrypted at rest via Android Keystore AES-256-GCM; masked in UI
+    val allowEgress: Boolean = false, // explicit zero-trust opt-in per Git provider account
     val verifiedLogin: String = "",
     val lastStatus: String = "UNVERIFIED", // UNVERIFIED, VERIFIED, BLOCKED, ERROR
     val lastStatusMessage: String = "Verify credentials after authorizing egress.",
@@ -377,5 +383,66 @@ data class BackupExportRecordEntity(
     val emailDetails: String,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+/**
+ * Append-only SHA-256 hash-chained Cryptographic Audit Ledger in local Room SQLite.
+ * Records every agent action, file modification, LLM interaction, credential resolution,
+ * vault login event, and WorkManager export for verifiable zero-trust transparency.
+ */
+@Entity(
+    tableName = "crypto_audit_ledger",
+    indices = [
+        Index(value = ["sequenceNumber"], unique = true),
+        Index(value = ["eventType"]),
+        Index(value = ["projectId"]),
+        Index(value = ["timestamp"])
+    ]
+)
+data class CryptoAuditLedgerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sequenceNumber: Long,
+    val timestamp: Long = System.currentTimeMillis(),
+    val accountId: Long = 0L,
+    val projectId: Long = 0L,
+    val eventType: String, // AGENT_ACTION, FILE_CHANGE, MODEL_INTERACTION, AUTH_VAULT, GIT_CREDENTIAL, BACKUP_EXPORT, SECURITY_GATE
+    val actor: String,
+    val target: String,
+    val verdict: String, // ALLOW, DENY, INFO, ERROR
+    val payloadSummary: String,
+    val payloadSha256: String,
+    val previousEntryHash: String,
+    val entryHash: String
+)
+
+/**
+ * Containerized, categorized engineering task scoped strictly to an Enterprise Account & Project.
+ * Enables vibe-coding task separation and 1-tap dispatch to the Primary Operator agent.
+ */
+@Entity(
+    tableName = "workspace_tasks",
+    foreignKeys = [
+        ForeignKey(
+            entity = WorkspaceProjectEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["projectId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["projectId"]), Index(value = ["accountId"])]
+)
+data class WorkspaceTaskEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val projectId: Long,
+    val title: String,
+    val description: String = "",
+    val category: String = "FEATURE", // FEATURE, UI_VIBE, BUGFIX, SECURITY, DEVOPS, REFACTOR
+    val priority: String = "NORMAL", // CRITICAL, HIGH, NORMAL, LOW
+    val status: String = "BACKLOG", // BACKLOG, IN_PROGRESS, AI_REVIEW, DONE
+    val assignedAgentName: String = "Aegis Primary Operator",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 
 

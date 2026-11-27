@@ -84,6 +84,16 @@ interface WorkspaceProjectDao {
     @Query("UPDATE workspace_projects SET assignedGithubAccountId = :githubAccountId, updatedAt = :timestamp WHERE id = :projectId")
     suspend fun updateAssignedGithubAccount(projectId: Long, githubAccountId: Long?, timestamp: Long = System.currentTimeMillis())
 
+    @Query("UPDATE workspace_projects SET category = :category, containerProfile = :containerProfile, vibeMode = :vibeMode, tagsCsv = :tagsCsv, updatedAt = :timestamp WHERE id = :projectId")
+    suspend fun updateProjectContainerConfig(
+        projectId: Long,
+        category: String,
+        containerProfile: String,
+        vibeMode: String,
+        tagsCsv: String,
+        timestamp: Long = System.currentTimeMillis()
+    )
+
     @Query("DELETE FROM workspace_projects WHERE id = :projectId")
     suspend fun deleteProjectById(projectId: Long)
 }
@@ -104,6 +114,9 @@ interface WorkspaceFileDao {
 
     @Update
     suspend fun updateFile(file: WorkspaceFileEntity)
+
+    @Query("SELECT * FROM workspace_files ORDER BY updatedAt DESC LIMIT :limit")
+    suspend fun getRecentFilesAcrossProjects(limit: Int = 60): List<WorkspaceFileEntity>
 
     @Query("DELETE FROM workspace_files WHERE projectId = :projectId AND relativePath = :relativePath")
     suspend fun deleteFileByPath(projectId: Long, relativePath: String)
@@ -285,5 +298,42 @@ interface BackupExportRecordDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRecord(record: BackupExportRecordEntity): Long
 }
+
+@Dao
+interface CryptoAuditLedgerDao {
+    @Query("SELECT * FROM crypto_audit_ledger ORDER BY sequenceNumber DESC LIMIT 300")
+    fun observeLedger(): Flow<List<CryptoAuditLedgerEntity>>
+
+    @Query("SELECT * FROM crypto_audit_ledger ORDER BY sequenceNumber ASC")
+    suspend fun getAllOrderedAsc(): List<CryptoAuditLedgerEntity>
+
+    @Query("SELECT * FROM crypto_audit_ledger ORDER BY sequenceNumber DESC LIMIT 1")
+    suspend fun getLatestEntry(): CryptoAuditLedgerEntity?
+
+    @Query("SELECT COUNT(*) FROM crypto_audit_ledger")
+    suspend fun getEntryCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertEntry(entry: CryptoAuditLedgerEntity): Long
+}
+
+@Dao
+interface WorkspaceTaskDao {
+    @Query("SELECT * FROM workspace_tasks WHERE projectId = :projectId ORDER BY CASE status WHEN 'IN_PROGRESS' THEN 0 WHEN 'AI_REVIEW' THEN 1 WHEN 'BACKLOG' THEN 2 ELSE 3 END, updatedAt DESC")
+    fun observeTasksForProject(projectId: Long): Flow<List<WorkspaceTaskEntity>>
+
+    @Query("SELECT * FROM workspace_tasks WHERE projectId = :projectId ORDER BY updatedAt DESC")
+    suspend fun getTasksForProjectOnce(projectId: Long): List<WorkspaceTaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTask(task: WorkspaceTaskEntity): Long
+
+    @Query("UPDATE workspace_tasks SET status = :status, updatedAt = :timestamp WHERE id = :taskId")
+    suspend fun updateTaskStatus(taskId: Long, status: String, timestamp: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM workspace_tasks WHERE id = :taskId")
+    suspend fun deleteTaskById(taskId: Long)
+}
+
 
 

@@ -167,18 +167,30 @@ class AutonomousAgentEngine(
                     if (it.detectedSymbols.isNotBlank()) " (symbols: ${it.detectedSymbols})" else ""
             }
         } else ""
+        val activeProject = repository.getProjectById(projectId)
+        val projectContainerNote = if (activeProject != null) {
+            "\nActive Containerized Workspace: '${activeProject.name}' | Category: ${activeProject.category} | Container: ${activeProject.containerProfile} | Vibe Mode: ${activeProject.vibeMode}" +
+                if (activeProject.tagsCsv.isNotBlank()) " | Tags: ${activeProject.tagsCsv}" else ""
+        } else ""
+        val vibeDirective = when (activeProject?.vibeMode) {
+            "VIBE_BUILDER" -> "\nVIBE DIRECTIVE: Prioritize rich, cohesive visual polish, interactive micro-feedback, and fast end-to-end playable/runnable output."
+            "ARCHITECT_DEEP" -> "\nVIBE DIRECTIVE: Prioritize clean modular separation, strict typing, domain boundaries, and comprehensive architectural documentation."
+            "RAPID_PROTOTYPE" -> "\nVIBE DIRECTIVE: Ship the leanest working prototype immediately with zero boilerplate and clean extension points."
+            "SECURITY_HARDEN" -> "\nVIBE DIRECTIVE: Audit every boundary for injection, traversal, SSRF, CSP, and cryptographic correctness before writing patches."
+            else -> "\nVIBE DIRECTIVE: Deliver balanced production-grade code with clean ergonomics and zero-trust defaults."
+        }
         val dedicatedGh = repository.resolveGitHubAccountForProject(accountId, projectId)
         val ghIdentityNote = if (dedicatedGh != null) {
-            "\nDedicated Project GitHub Account: '${dedicatedGh.label}' (user: @${dedicatedGh.verifiedLogin.ifBlank { dedicatedGh.username.ifBlank { "unverified" } }}, owner: ${dedicatedGh.defaultOwner.ifBlank { "user" }}, egress=${dedicatedGh.allowEgress}). Never reference any other GitHub account."
+            "\nDedicated Project Git Provider: [${dedicatedGh.providerType}] '${dedicatedGh.label}' (endpoint: ${dedicatedGh.apiBaseUrl}, user: @${dedicatedGh.verifiedLogin.ifBlank { dedicatedGh.username.ifBlank { "unverified" } }}, owner: ${dedicatedGh.defaultOwner.ifBlank { "user" }}, token: AES-256-GCM sealed, egress=${dedicatedGh.allowEgress}). Never reference any other Git account."
         } else {
-            "\nDedicated Project GitHub Account: NONE (100% local-only workspace)."
+            "\nDedicated Project Git Provider: NONE (100% local-only containerized workspace)."
         }
         val thinkingDirective = if (settings.fullThinkingEnabled) {
             "\nREASONING MODE: ${settings.reasoningEffort.name}. Always emit your complete step-by-step architectural reasoning, security checks, and delegation analysis inside <think>...</think> tags before producing code blocks."
         } else ""
         val systemPrompt = """
 ${settings.masterSystemPrompt}
-$thinkingDirective
+$thinkingDirective$projectContainerNote$vibeDirective
 Active Workforce:
 $roster$pluginSection$ghIdentityNote
 
