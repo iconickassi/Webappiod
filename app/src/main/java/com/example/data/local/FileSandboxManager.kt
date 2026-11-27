@@ -27,9 +27,6 @@ class FileSandboxManager(private val context: Context) {
         return dir
     }
 
-    /**
-     * Resolves a relative path inside the project sandbox and verifies strict confinement.
-     */
     fun resolveConfinedFile(projectId: Long, relativePath: String): File {
         val clean = ZeroTrustGuard.sanitizeRelativePath(relativePath)
             ?: throw SecurityException("Invalid or unsafe workspace path: $relativePath")
@@ -87,17 +84,30 @@ class FileSandboxManager(private val context: Context) {
         }
 
         fun detectLanguage(path: String): String {
+            val fileName = path.substringAfterLast('/').lowercase()
+            if (fileName == "dockerfile" || fileName.startsWith("dockerfile.")) return "docker"
+            if (fileName == "makefile") return "shell"
             val ext = path.substringAfterLast('.', "").lowercase()
             return when (ext) {
                 "kt", "kts" -> "kotlin"
+                "java" -> "java"
                 "html", "htm" -> "html"
-                "css" -> "css"
-                "js", "mjs", "ts" -> "javascript"
+                "css", "scss", "sass" -> "css"
+                "js", "mjs", "cjs", "jsx" -> "javascript"
+                "ts", "tsx" -> "typescript"
                 "py" -> "python"
+                "rs" -> "rust"
+                "go" -> "go"
+                "c", "h", "cpp", "hpp", "cc" -> "cpp"
+                "cs" -> "csharp"
+                "swift" -> "swift"
+                "rb" -> "ruby"
+                "php" -> "php"
                 "json" -> "json"
+                "yaml", "yml", "toml" -> "yaml"
                 "md", "markdown" -> "markdown"
-                "xml" -> "xml"
-                "sh" -> "shell"
+                "xml", "svg" -> "xml"
+                "sh", "bash", "zsh" -> "shell"
                 "sql" -> "sql"
                 else -> "plaintext"
             }

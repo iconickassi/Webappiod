@@ -269,7 +269,7 @@ fun WorkspaceScreen(
                                     Icon(
                                         Icons.Default.Terminal,
                                         contentDescription = null,
-                                        tint = SovereignEmerald,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
@@ -376,7 +376,7 @@ private fun WorkspaceTopBar(
                     Icon(
                         Icons.Default.Code,
                         contentDescription = null,
-                        tint = SovereignEmerald,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
@@ -418,9 +418,9 @@ private fun WorkspaceTopBar(
                     }
                     HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text("+ New Sovereign Workspace", color = SovereignEmerald) },
+                        text = { Text("+ New Sovereign Workspace", color = MaterialTheme.colorScheme.primary) },
                         leadingIcon = {
-                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = SovereignEmerald)
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
                         onClick = {
                             projectMenuExpanded = false
@@ -433,10 +433,10 @@ private fun WorkspaceTopBar(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 StatusBeaconPill(
                     label = if (airGapEnforced) "AIR-GAP" else "LOCAL",
-                    accentColor = if (airGapEnforced) SovereignEmerald else ElectricCyan
+                    accentColor = if (airGapEnforced) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
                 )
                 if (webServerLive) {
-                    StatusBeaconPill(label = "WEB LIVE", accentColor = ElectricCyan)
+                    StatusBeaconPill(label = "WEB LIVE", accentColor = MaterialTheme.colorScheme.secondary)
                 }
             }
         }
@@ -459,28 +459,28 @@ private fun WorkspaceTopBar(
             ToolbarChipButton(
                 label = if (isDirty) "Save*" else "Saved",
                 icon = Icons.Default.Save,
-                accent = if (isDirty) SovereignEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                accent = if (isDirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 onClick = onSave,
                 tag = "save_file_button"
             )
             ToolbarChipButton(
                 label = "Run",
                 icon = Icons.Default.PlayArrow,
-                accent = SovereignEmerald,
+                accent = MaterialTheme.colorScheme.primary,
                 onClick = onRunPreview,
                 tag = "run_preview_button"
             )
             ToolbarChipButton(
                 label = "Format",
                 icon = Icons.AutoMirrored.Filled.FormatIndentIncrease,
-                accent = ElectricCyan,
+                accent = MaterialTheme.colorScheme.secondary,
                 onClick = onFormat,
                 tag = "format_file_button"
             )
             ToolbarChipButton(
                 label = "Snapshot",
                 icon = Icons.Default.BookmarkAdd,
-                accent = AmberSignal,
+                accent = MaterialTheme.colorScheme.tertiary,
                 onClick = onSnapshot,
                 tag = "commit_snapshot_button"
             )
@@ -546,7 +546,7 @@ private fun FileTabsBar(
                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(
                     1.dp,
-                    if (selected) SovereignEmerald.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
+                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
                 )
             ) {
                 Row(
@@ -557,10 +557,10 @@ private fun FileTabsBar(
                     Text(
                         text = file.relativePath.substringAfterLast('/'),
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) SovereignEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (selected && isDirty) {
-                        Text("●", color = AmberSignal, fontSize = 9.sp)
+                        Text("●", color = MaterialTheme.colorScheme.tertiary, fontSize = 9.sp)
                     }
                 }
             }
@@ -602,7 +602,7 @@ private fun FileExplorerPane(
                 Icon(
                     Icons.Default.Add,
                     contentDescription = stringResource(R.string.cd_create_file),
-                    tint = SovereignEmerald,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -636,14 +636,14 @@ private fun FileExplorerPane(
                         Icon(
                             Icons.Default.Description,
                             contentDescription = null,
-                            tint = if (isSelected) SovereignEmerald else ElectricCyan,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Column {
                             Text(
                                 text = file.relativePath,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (isSelected) SovereignEmerald else MaterialTheme.colorScheme.onSurface,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -700,7 +700,7 @@ private fun CodeEditorPane(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.Code, contentDescription = null, tint = SovereignEmerald, modifier = Modifier.size(36.dp))
+                    Icon(Icons.Default.Code, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
                     Text("No active file selected", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Create a new file or select one from the workspace tree.",
@@ -742,7 +742,7 @@ private fun CodeEditorPane(
                     value = buffer.content,
                     onValueChange = onContentChange,
                     textStyle = editorStyle.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(SovereignEmerald),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     visualTransformation = visualTransformation,
                     modifier = codeFieldModifier.testTag("code_editor_input")
                 )
@@ -820,7 +820,7 @@ private fun AccessoryIconKey(
         Icon(
             imageVector = icon,
             contentDescription = desc,
-            tint = if (enabled) SovereignEmerald else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+            tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp).size(16.dp)
         )
     }
@@ -903,7 +903,7 @@ private fun UtilityToolPane(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = SovereignEmerald
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                             if (entry.output.isNotBlank()) {
@@ -954,7 +954,7 @@ private fun UtilityToolPane(
                         Icon(
                             Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Run command",
-                            tint = SovereignEmerald
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -969,7 +969,7 @@ private fun UtilityToolPane(
                         Text(
                             "✓ Zero syntax or Zero-Trust security issues detected.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = SovereignEmerald
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 } else {
@@ -1031,7 +1031,7 @@ private fun UtilityToolPane(
                         Text(
                             text = if (airGapEnforced) "AIR-GAPPED SANDBOX WEBVIEW" else "LOCAL PREVIEW WEBVIEW",
                             style = MaterialTheme.typography.labelSmall,
-                            color = SovereignEmerald
+                            color = MaterialTheme.colorScheme.primary
                         )
                         TextButton(onClick = onRefreshPreview, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                             Text("Reload", style = MaterialTheme.typography.labelMedium)
@@ -1048,7 +1048,7 @@ private fun UtilityToolPane(
                             text = previewConsole.takeLast(2).joinToString(" | "),
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp,
-                            color = ElectricCyan,
+                            color = MaterialTheme.colorScheme.secondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1072,7 +1072,7 @@ private fun ToolTabChip(
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(
             1.dp,
-            if (selected) ElectricCyan.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
+            if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
         )
     ) {
         Row(
@@ -1083,13 +1083,13 @@ private fun ToolTabChip(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(13.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (selected) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

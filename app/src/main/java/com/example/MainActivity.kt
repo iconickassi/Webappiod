@@ -1,6 +1,9 @@
 package com.example
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -21,12 +24,14 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.PrecisionManufacturing
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -45,16 +50,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.IdeDestination
 import com.example.ui.IdeViewModel
-import com.example.ui.screens.AgentScreen
+import com.example.ui.screens.AiOpsScreen
+import com.example.ui.screens.EnterpriseStudioScreen
+import com.example.ui.screens.OperatorScreen
 import com.example.ui.screens.WebBridgeScreen
 import com.example.ui.screens.WorkspaceScreen
-import com.example.ui.screens.ZeroTrustScreen
 import com.example.ui.theme.AegisIdeTheme
 
 class MainActivity : ComponentActivity() {
@@ -65,20 +72,26 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         setContent {
-            AegisIdeTheme(darkTheme = true) {
-                AegisIdeApp()
+            val viewModel: IdeViewModel = viewModel()
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            AegisIdeTheme(design = settings.design) {
+                AegisIdeApp(viewModel = viewModel)
             }
         }
     }
 }
 
 @Composable
-fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
+fun AegisIdeApp(viewModel: IdeViewModel) {
+    val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val selectedAccountId by viewModel.selectedAccountId.collectAsStateWithLifecycle()
+    val workforce by viewModel.workforce.collectAsStateWithLifecycle()
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val selectedProjectId by viewModel.selectedProjectId.collectAsStateWithLifecycle()
     val files by viewModel.projectFiles.collectAsStateWithLifecycle()
+    val operatorMessages by viewModel.operatorMessages.collectAsStateWithLifecycle()
+    val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val snapshots by viewModel.snapshots.collectAsStateWithLifecycle()
-    val agentRuns by viewModel.agentRuns.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val webState by viewModel.webServerState.collectAsStateWithLifecycle()
@@ -87,12 +100,32 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
     val terminalLogs by viewModel.terminalLogs.collectAsStateWithLifecycle()
     val previewHtml by viewModel.previewHtml.collectAsStateWithLifecycle()
     val previewConsole by viewModel.previewConsole.collectAsStateWithLifecycle()
-    val isAgentRunning by viewModel.isAgentRunning.collectAsStateWithLifecycle()
+    val isOperatorBusy by viewModel.isOperatorBusy.collectAsStateWithLifecycle()
     val discoveredModels by viewModel.discoveredModels.collectAsStateWithLifecycle()
     val discoveryStatus by viewModel.discoveryStatus.collectAsStateWithLifecycle()
+    val githubRepos by viewModel.githubRepos.collectAsStateWithLifecycle()
+    val githubStatus by viewModel.githubStatus.collectAsStateWithLifecycle()
+    val isGithubBusy by viewModel.isGithubBusy.collectAsStateWithLifecycle()
+    val aiOpsPolicy by viewModel.aiOpsPolicy.collectAsStateWithLifecycle()
+    val githubAccounts by viewModel.githubAccounts.collectAsStateWithLifecycle()
+    val connectedPlatforms by viewModel.connectedPlatforms.collectAsStateWithLifecycle()
+    val opsRuns by viewModel.opsRuns.collectAsStateWithLifecycle()
+    val githubBranches by viewModel.githubBranches.collectAsStateWithLifecycle()
+    val githubPullRequests by viewModel.githubPullRequests.collectAsStateWithLifecycle()
+    val githubWorkflowRuns by viewModel.githubWorkflowRuns.collectAsStateWithLifecycle()
+    val githubIssues by viewModel.githubIssues.collectAsStateWithLifecycle()
+    val isOpsBusy by viewModel.isOpsBusy.collectAsStateWithLifecycle()
+    val opsLiveStatus by viewModel.opsLiveStatus.collectAsStateWithLifecycle()
+    val runtimeAssets by viewModel.runtimeAssets.collectAsStateWithLifecycle()
+    val aiTraces by viewModel.aiTraces.collectAsStateWithLifecycle()
+    val backupExports by viewModel.backupExports.collectAsStateWithLifecycle()
+    val isRuntimeBusy by viewModel.isRuntimeBusy.collectAsStateWithLifecycle()
+    val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
+    val latestBackupShareUri by viewModel.latestBackupShareUri.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
-    var currentDestination by rememberSaveable { mutableStateOf(IdeDestination.WORKSPACE) }
+    var currentDestination by rememberSaveable { mutableStateOf(IdeDestination.OPERATOR) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(snackbarMessage) {
@@ -102,12 +135,17 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
         }
     }
 
-    // Back button returns to Workspace from secondary destinations before exiting
-    BackHandler(enabled = currentDestination != IdeDestination.WORKSPACE) {
-        currentDestination = IdeDestination.WORKSPACE
+    BackHandler(enabled = currentDestination != IdeDestination.OPERATOR) {
+        currentDestination = IdeDestination.OPERATOR
     }
 
-    // Zero-permission Android Storage Access Framework (SAF) launchers
+    // Zero-permission multi-file upload launcher for Operator Chat
+    val multiFileUploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.attachUploadedFiles(uris)
+    }
+
     val importFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -120,13 +158,30 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
         uri?.let { viewModel.exportProjectZipToUri(it) }
     }
 
-    val activeProjectName = projects.find { it.id == selectedProjectId }?.name ?: "Workspace"
+    // Zero-permission SAF multi-file picker for direct .gguf, .py, and runtime script upload
+    val runtimeAssetUploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.uploadLocalRuntimeFiles(uris)
+    }
+
+    // Zero-permission SAF folder picker for dedicated Samsung phone backup folder
+    val samsungBackupFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        treeUri?.let { viewModel.bindSamsungBackupFolder(it) }
+    }
+
+    val activeAccount = accounts.find { it.id == selectedAccountId }
+    val activeProject = projects.find { it.id == selectedProjectId }
+    val activeProjectName = activeProject?.name ?: "Workspace"
 
     val navItems = listOf(
+        Triple(IdeDestination.OPERATOR, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
         Triple(IdeDestination.WORKSPACE, Icons.Filled.Code, Icons.Outlined.Code),
-        Triple(IdeDestination.AGENT, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
+        Triple(IdeDestination.AI_OPS, Icons.Filled.PrecisionManufacturing, Icons.Outlined.PrecisionManufacturing),
         Triple(IdeDestination.WEB_BRIDGE, Icons.Filled.Public, Icons.Outlined.Public),
-        Triple(IdeDestination.ZERO_TRUST, Icons.Filled.Security, Icons.Outlined.Security)
+        Triple(IdeDestination.ENTERPRISE, Icons.Filled.Hub, Icons.Outlined.Hub)
     )
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -148,12 +203,7 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { currentDestination = dest },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) filledIcon else outlinedIcon,
-                                        contentDescription = dest.label
-                                    )
-                                },
+                                icon = { Icon(if (selected) filledIcon else outlinedIcon, contentDescription = dest.label) },
                                 label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
                                 modifier = Modifier.testTag("nav_${dest.route}")
                             )
@@ -162,11 +212,7 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
                 }
             }
         ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 if (useNavigationRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
@@ -177,12 +223,7 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { currentDestination = dest },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) filledIcon else outlinedIcon,
-                                        contentDescription = dest.label
-                                    )
-                                },
+                                icon = { Icon(if (selected) filledIcon else outlinedIcon, contentDescription = dest.label) },
                                 label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
                                 modifier = Modifier.testTag("nav_${dest.route}")
                             )
@@ -192,6 +233,35 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     when (currentDestination) {
+                        IdeDestination.OPERATOR -> OperatorScreen(
+                            accounts = accounts,
+                            activeAccount = activeAccount,
+                            projects = projects,
+                            activeProject = activeProject,
+                            workforce = workforce,
+                            messages = operatorMessages,
+                            pendingAttachments = pendingAttachments,
+                            previewHtml = previewHtml,
+                            previewConsole = previewConsole,
+                            settings = settings,
+                            isBusy = isOperatorBusy,
+                            onSelectAccount = viewModel::selectAccount,
+                            onSelectProject = viewModel::selectProject,
+                            onCreateProject = viewModel::createProject,
+                            onPickUploadFiles = { multiFileUploadLauncher.launch(arrayOf("*/*")) },
+                            onRemoveAttachment = viewModel::removePendingAttachment,
+                            onSendCommand = viewModel::sendOperatorCommand,
+                            onApplyPatches = viewModel::applyOperatorPatches,
+                            onRevertPatches = viewModel::revertOperatorPatches,
+                            onRefreshPreview = viewModel::refreshPreview,
+                            onPreviewConsoleLog = viewModel::appendPreviewConsole,
+                            onOpenInIde = { currentDestination = IdeDestination.WORKSPACE },
+                            onGenerateHandoff = {
+                                viewModel.generateHandoffBrief()
+                                currentDestination = IdeDestination.WORKSPACE
+                            }
+                        )
+
                         IdeDestination.WORKSPACE -> WorkspaceScreen(
                             projects = projects,
                             selectedProjectId = selectedProjectId,
@@ -220,21 +290,41 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
                             onPreviewConsoleLog = viewModel::appendPreviewConsole
                         )
 
-                        IdeDestination.AGENT -> AgentScreen(
-                            projectName = activeProjectName,
-                            activeFilePath = editorBuffer.activeFilePath,
+                        IdeDestination.AI_OPS -> AiOpsScreen(
+                            activeAccount = activeAccount,
+                            activeProject = activeProject,
+                            workforce = workforce,
                             settings = settings,
-                            runs = agentRuns,
-                            isRunning = isAgentRunning,
-                            onRunTask = viewModel::runAutonomousAgent,
-                            onApplyPatches = viewModel::applyAgentPatches,
-                            onRevertPatches = viewModel::revertAgentPatches,
-                            onToggleAutoApply = { auto ->
-                                viewModel.updateEditorPreferences(
-                                    settings.editorFontSizeSp,
-                                    settings.wordWrap,
-                                    auto
-                                )
+                            policy = aiOpsPolicy,
+                            githubAccounts = githubAccounts,
+                            platforms = connectedPlatforms,
+                            opsRuns = opsRuns,
+                            branches = githubBranches,
+                            pullRequests = githubPullRequests,
+                            workflowRuns = githubWorkflowRuns,
+                            issues = githubIssues,
+                            isBusy = isOpsBusy,
+                            liveStatus = opsLiveStatus,
+                            onAssignGitHubAccountToProject = viewModel::assignGitHubAccountToActiveProject,
+                            onUpdatePolicy = viewModel::updateAiOpsPolicy,
+                            onToggleFreeze = viewModel::toggleEmergencyFreeze,
+                            onSavePlatform = viewModel::upsertConnectedPlatform,
+                            onDeletePlatform = viewModel::deleteConnectedPlatform,
+                            onProbePlatform = viewModel::probeConnectedPlatform,
+                            onDispatchPlatform = viewModel::dispatchConnectedPlatform,
+                            onLaunchPlaybook = viewModel::launchOpsPlaybook,
+                            onApproveRun = viewModel::approveOpsRun,
+                            onRejectRun = viewModel::rejectOpsRun,
+                            onClearRuns = viewModel::clearOpsRuns,
+                            onGenerateCiWorkflow = {
+                                viewModel.generateCiWorkflowFile()
+                                currentDestination = IdeDestination.WORKSPACE
+                            },
+                            onRefreshGitHubTelemetry = viewModel::refreshGitHubDevOpsTelemetry,
+                            onDispatchWorkflow = viewModel::dispatchGitHubWorkflow,
+                            onHandoffIssueToOperator = { issue ->
+                                viewModel.handoffIssueToOperator(issue)
+                                currentDestination = IdeDestination.OPERATOR
                             }
                         )
 
@@ -248,12 +338,61 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
                             onNotify = viewModel::showMessage
                         )
 
-                        IdeDestination.ZERO_TRUST -> ZeroTrustScreen(
+                        IdeDestination.ENTERPRISE -> EnterpriseStudioScreen(
+                            accounts = accounts,
+                            activeAccount = activeAccount,
+                            activeProject = activeProject,
+                            workforce = workforce,
                             settings = settings,
                             snapshots = snapshots,
                             auditLogs = auditLogs,
+                            runtimeAssets = runtimeAssets,
+                            aiTraces = aiTraces,
+                            backupExports = backupExports,
+                            isRuntimeBusy = isRuntimeBusy,
+                            isBackupBusy = isBackupBusy,
+                            hasShareableArchive = latestBackupShareUri != null,
+                            githubAccounts = githubAccounts,
+                            githubRepos = githubRepos,
+                            githubStatus = githubStatus,
+                            isGithubBusy = isGithubBusy,
                             discoveredModels = discoveredModels,
                             discoveryStatus = discoveryStatus,
+                            onSelectAccount = viewModel::selectAccount,
+                            onCreateAccount = viewModel::createAccount,
+                            onDeleteAccount = viewModel::deleteAccount,
+                            onAddWorkforceAgent = viewModel::addWorkforceAgent,
+                            onUpdateWorkforceAgent = viewModel::updateWorkforceAgent,
+                            onToggleWorkforceAgent = viewModel::toggleWorkforceAgent,
+                            onDeleteWorkforceAgent = viewModel::deleteWorkforceAgent,
+                            onUploadLocalRuntimeFiles = { runtimeAssetUploadLauncher.launch(arrayOf("*/*")) },
+                            onActivateRuntimeAsset = viewModel::activateRuntimeAsset,
+                            onDeleteRuntimeAsset = viewModel::deleteRuntimeAsset,
+                            onSaveHeavyAiControls = viewModel::updateHeavyAiControls,
+                            onSaveBackupSchedule = viewModel::saveBackupScheduleConfig,
+                            onPickSamsungBackupFolder = { samsungBackupFolderLauncher.launch(null) },
+                            onExportTracesNow = { viewModel.exportTracesBackupNow() },
+                            onShareLatestToProtonMail = {
+                                val existingUri = latestBackupShareUri
+                                if (existingUri != null) {
+                                    launchProtonMailBackupShare(context, settings.backupEmailRecipient, existingUri)
+                                } else {
+                                    viewModel.exportTracesBackupNow { uri ->
+                                        launchProtonMailBackupShare(context, settings.backupEmailRecipient, uri)
+                                    }
+                                }
+                            },
+                            onClearAiTraces = viewModel::clearAiTraces,
+                            onSaveGitHubAccount = viewModel::upsertGitHubAccount,
+                            onDeleteGitHubAccount = viewModel::deleteGitHubAccount,
+                            onVerifyGitHubAccount = viewModel::verifyGitHubAccount,
+                            onAssignGitHubAccountToProject = viewModel::assignGitHubAccountToActiveProject,
+                            onSaveGithubConfig = viewModel::saveGithubConfig,
+                            onVerifyGithub = viewModel::verifyGitHubConnection,
+                            onPullGithub = viewModel::pullFromGitHub,
+                            onPushGithub = viewModel::pushToGitHub,
+                            onTriggerWebhook = viewModel::saveAndTriggerWebhook,
+                            onUpdateDesign = viewModel::updateDesignCustomization,
                             onSetAirGap = viewModel::setAirGapEnforced,
                             onSetAllowLanLlm = viewModel::setAllowLanLlm,
                             onSaveLlmConfig = viewModel::saveLlmConfig,
@@ -263,7 +402,7 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
                             onImportFile = { importFileLauncher.launch(arrayOf("*/*")) },
                             onExportZip = {
                                 val slug = activeProjectName.lowercase().replace(Regex("[^a-z0-9]+"), "_")
-                                exportZipLauncher.launch("${slug}_sovereign.zip")
+                                exportZipLauncher.launch("${slug}_handoff.zip")
                             },
                             onClearAuditLogs = viewModel::clearAuditLogs
                         )
@@ -271,5 +410,23 @@ fun AegisIdeApp(viewModel: IdeViewModel = viewModel()) {
                 }
             }
         }
+    }
+}
+
+private fun launchProtonMailBackupShare(context: Context, recipient: String, archiveUri: Uri) {
+    val cleanRecipient = recipient.trim().ifBlank { "iconickass@proton.me" }
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/markdown"
+        putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanRecipient))
+        putExtra(Intent.EXTRA_SUBJECT, "Aegis Sovereign IDE — AI Thinking Traces & Transcript Backup")
+        putExtra(
+            Intent.EXTRA_TEXT,
+            "Attached is the full behind-the-scenes AI thinking, monitoring, and transcript backup archive from Aegis Sovereign IDE."
+        )
+        putExtra(Intent.EXTRA_STREAM, archiveUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(sendIntent, "Send Trace Backup to $cleanRecipient"))
     }
 }

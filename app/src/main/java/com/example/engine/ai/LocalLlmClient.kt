@@ -15,7 +15,12 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 sealed class LlmCallResult {
-    data class Success(val text: String, val model: String) : LlmCallResult()
+    data class Success(
+        val text: String,
+        val model: String,
+        val thinkingTrace: String = "",
+        val durationMs: Long = 0L
+    ) : LlmCallResult()
     data class BlockedByZeroTrust(val reason: String) : LlmCallResult()
     data class Error(val message: String) : LlmCallResult()
 }
@@ -28,14 +33,15 @@ sealed class ModelDiscoveryResult {
 
 /**
  * Sovereign HTTP client for local self-hosted LLM runtimes (Ollama, llama.cpp, LM Studio, LocalAI).
- * Every single outbound request is verified through ZeroTrustGuard and recorded in the local Audit Ledger.
+ * Propagates all heavy AI inference parameters, extracts <think> / reasoning_content traces,
+ * verifies every outbound request via ZeroTrustGuard, and records every call in the AI Trace Ledger.
  */
 class LocalLlmClient(
     private val repository: SovereignIdeRepository
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -48,7 +54,8 @@ class LocalLlmClient(
                 LlmProviderType.OLLAMA_LOCAL -> "$baseUrl/api/tags"
                 LlmProviderType.OPENAI_COMPATIBLE_LOCAL -> "$baseUrl/v1/models"
                 LlmProviderType.ON_DEVICE_AUTONOMOUS -> {
-                    return@withContext ModelDiscoveryResult.Success(listOf("aegis-on-device-ast-v1"))
+                    val active = settings.activeGgufModelName.ifBlank { "aegis-on-device-ast-v1" }
+                    return@withContext ModelDiscoveryResult.Success(listOf(active))
                 }
             }
 
@@ -111,6 +118,7 @@ class LocalLlmClient(
         systemPrompt: String,
         userPrompt: String
     ): LlmCallResult = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
         val baseUrl = settings.llmEndpointUrl.trimEnd('/')
         val endpoint = when (settings.llmProvider) {
             LlmProviderType.OLLAMA_LOCAL -> "$baseUrl/api/chat"
@@ -131,7 +139,8 @@ class LocalLlmClient(
             return@withContext LlmCallResult.BlockedByZeroTrust(validation.reason)
         }
 
-        repository.logAudit("EGRESS_ALLOW", "AGENT_LLM", endpoint, "ALLOW", "Model: ${settings.llmModelName}")
+        val effectiveModel = settings.activeGgufModelName.ifBlank { settings.llmModelName.ifBlank { "qwen2.5-coder:7b" } }
+        repository.logAudit("EGRESS_ALLOW", "AGENT_LLM", endpoint, "ALLOW", "Model: $effectiveModel")
 
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -139,11 +148,29 @@ class LocalLlmClient(
         }
 
         val payload = JSONObject().apply {
-            put("model", settings.llmModelName.ifBlank { "qwen2.5-coder:7b" })
+            put("model", effectiveModel)
             put("messages", messages)
             put("stream", false)
-            if (settings.llmProvider == LlmProviderType.OPENAI_COMPATIBLE_LOCAL) {
-                put("temperature", 0.2)
+            if (settings.llmProvider == LlmProviderType.OLLAMA_LOCAL) {
+                put(
+                    "options",
+                    JSONObject().apply {
+                        put("temperature", settings.temperature.toDouble())
+                        put("top_p", settings.topP.toDouble())
+                        put("top_k", settings.topK)
+                        put("repeat_penalty", settings.repeatPenalty.toDouble())
+                        put("num_ctx", settings.contextWindowTokens)
+                        put("num_predict", settings.maxOutputTokens)
+                        put("num_gpu", settings.gpuOffloadLayers)
+                        put("num_thread", settings.cpuThreads)
+                        if (settings.deterministicSeed >= 0) put("seed", settings.deterministicSeed)
+                    }
+                )
+            } else if (settings.llmProvider == LlmProviderType.OPENAI_COMPATIBLE_LOCAL) {
+                put("temperature", settings.temperature.toDouble())
+                put("top_p", settings.topP.toDouble())
+                put("max_tokens", settings.maxOutputTokens)
+                if (settings.deterministicSeed >= 0) put("seed", settings.deterministicSeed)
             }
         }
 
@@ -157,27 +184,44 @@ class LocalLlmClient(
 
             client.newCall(reqBuilder.build()).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
+                val elapsed = System.currentTimeMillis() - startedAt
                 if (!response.isSuccessful) {
                     return@withContext LlmCallResult.Error(
                         "Local LLM HTTP ${response.code}: ${rawBody.take(240)}"
                     )
                 }
                 val root = JSONObject(rawBody)
-                val content = when (settings.llmProvider) {
-                    LlmProviderType.OLLAMA_LOCAL -> root.optJSONObject("message")?.optString("content").orEmpty()
-                    LlmProviderType.OPENAI_COMPATIBLE_LOCAL -> {
-                        root.optJSONArray("choices")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("message")
-                            ?.optString("content")
-                            .orEmpty()
+                var rawContent = ""
+                var explicitReasoning = ""
+                when (settings.llmProvider) {
+                    LlmProviderType.OLLAMA_LOCAL -> {
+                        val msgObj = root.optJSONObject("message")
+                        rawContent = msgObj?.optString("content").orEmpty()
+                        explicitReasoning = msgObj?.optString("thinking").orEmpty()
                     }
-                    LlmProviderType.ON_DEVICE_AUTONOMOUS -> ""
+                    LlmProviderType.OPENAI_COMPATIBLE_LOCAL -> {
+                        val msgObj = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                        rawContent = msgObj?.optString("content").orEmpty()
+                        explicitReasoning = msgObj?.optString("reasoning_content").orEmpty()
+                    }
+                    LlmProviderType.ON_DEVICE_AUTONOMOUS -> Unit
                 }
-                if (content.isBlank()) {
+
+                // Extract <think>...</think> blocks if present
+                val thinkRegex = Regex("<think>([\\s\\S]*?)</think>", RegexOption.IGNORE_CASE)
+                val inlineThoughts = thinkRegex.findAll(rawContent).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+                val combinedThinking = listOf(explicitReasoning.trim(), inlineThoughts).filter { it.isNotEmpty() }.joinToString("\n\n")
+                val cleanedContent = rawContent.replace(thinkRegex, "").trim()
+
+                if (cleanedContent.isBlank() && combinedThinking.isBlank()) {
                     LlmCallResult.Error("Local LLM returned an empty completion payload.")
                 } else {
-                    LlmCallResult.Success(content, settings.llmModelName)
+                    LlmCallResult.Success(
+                        text = cleanedContent.ifBlank { rawContent },
+                        model = effectiveModel,
+                        thinkingTrace = combinedThinking,
+                        durationMs = elapsed
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -187,3 +231,4 @@ class LocalLlmClient(
         }
     }
 }
+

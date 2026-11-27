@@ -5,12 +5,61 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "workspace_projects")
+@Entity(tableName = "enterprise_accounts")
+data class EnterpriseAccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val orgName: String,
+    val handle: String,
+    val tierLabel: String, // SOVEREIGN_PERSONAL, ENTERPRISE_PROD, CLIENT_SANDBOX
+    val isolationNamespace: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "workforce_agents",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"])]
+)
+data class WorkforceAgentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val name: String,
+    val role: String, // PRIMARY_OPERATOR, ARCHITECT, UI_BUILDER, BACKEND_ENGINEER, SECURITY_AUDITOR, DEVOPS_GITHUB
+    val directive: String,
+    val autonomyLevel: String, // AUTO_CODE, REVIEW_REQUIRED
+    val accentHex: String = "#10E89A",
+    val enabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "workspace_projects",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"])]
+)
 data class WorkspaceProjectEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long = 1L,
     val name: String,
     val description: String,
     val templateType: String,
+    val githubRepo: String = "",
+    val githubBranch: String = "main",
+    val assignedGithubAccountId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -38,6 +87,33 @@ data class WorkspaceFileEntity(
     val content: String,
     val sha256: String,
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "operator_chat_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = WorkspaceProjectEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["projectId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["projectId"]), Index(value = ["accountId"])]
+)
+data class OperatorChatMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val projectId: Long,
+    val senderRole: String, // USER, OPERATOR
+    val text: String,
+    val attachmentsJson: String = "[]",
+    val delegationStepsJson: String = "[]",
+    val patchesJson: String = "[]",
+    val patchStatus: String = "NONE", // NONE, PLANNED, APPLIED, REVERTED
+    val providerLabel: String = "",
+    val previewReady: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -82,7 +158,7 @@ data class AgentRunEntity(
     val planStepsJson: String,
     val summary: String,
     val patchesJson: String,
-    val status: String, // PLANNED, APPLIED, REVERTED, FAILED
+    val status: String,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -90,9 +166,216 @@ data class AgentRunEntity(
 data class SecurityAuditEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val timestamp: Long = System.currentTimeMillis(),
-    val category: String, // EGRESS_BLOCK, EGRESS_ALLOW, WEB_ACCESS, AUTH_FAIL, TOKEN_ROTATE, SNAPSHOT, AGENT_PATCH, SANDBOX
+    val category: String,
     val actor: String,
     val target: String,
-    val verdict: String, // ALLOW, DENY, INFO
+    val verdict: String,
     val details: String
 )
+
+/**
+ * Per-account AI Management & Autonomous DevOps Governance policy.
+ */
+@Entity(
+    tableName = "ai_ops_policies",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"], unique = true)]
+)
+data class AiOpsPolicyEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val autonomyMode: String = "SUPERVISED_APPROVAL", // SUPERVISED_APPROVAL, GUARDED_AUTONOMOUS, EMERGENCY_FREEZE
+    val requireSecurityAuditGate: Boolean = true,
+    val requirePreDeploySnapshot: Boolean = true,
+    val enforcePrForProtectedBranches: Boolean = true,
+    val protectedBranchesCsv: String = "main,master,production,release",
+    val maxFilesPerAutoCommit: Int = 25,
+    val autoTriggerConnectedPlatforms: Boolean = false,
+    val defaultBranchPrefix: String = "aegis/ops-",
+    val opsLeadAgentName: String = "Forge GitHub DevOps",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Connected external DevOps / deployment platform connector scoped strictly to an Enterprise Account.
+ * Credentials are user-provided and stored strictly on-device.
+ */
+@Entity(
+    tableName = "connected_platforms",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"])]
+)
+data class ConnectedPlatformEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val assignedProjectId: Long? = null, // null = workspace-wide; non-null = strictly dedicated to one project
+    val name: String,
+    val platformType: String, // GITHUB_ACTIONS, VERCEL, NETLIFY, CLOUDFLARE, GITLAB, CUSTOM_WEBHOOK
+    val endpointUrl: String,
+    val apiToken: String = "",
+    val targetIdentifier: String = "", // e.g., owner/repo, project-id, site-id, workflow.yml
+    val environmentLabel: String = "production", // production, staging, preview
+    val enabled: Boolean = false,
+    val autoDeployOnPush: Boolean = false,
+    val lastStatus: String = "NOT_VERIFIED", // NOT_VERIFIED, HEALTHY, BLOCKED, ERROR, DISPATCHED
+    val lastStatusMessage: String = "Configure HTTPS endpoint/token and probe connection.",
+    val lastCheckedAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Multi-account GitHub credential vault entry. Allows users to configure unlimited GitHub accounts
+ * (personal, work, client A/B/C, orgs) and dedicate specific accounts to individual projects.
+ * Stored strictly locally; never pre-seeded; egress defaults to OFF until explicitly authorized.
+ */
+@Entity(
+    tableName = "github_accounts",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["enterpriseAccountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["enterpriseAccountId"])]
+)
+data class GitHubAccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val enterpriseAccountId: Long,
+    val label: String, // e.g., "Personal", "Client Alpha", "Work Org"
+    val username: String = "", // handle or @login
+    val defaultOwner: String = "", // default owner/org slug
+    val personalAccessToken: String, // stored strictly on-device, masked in UI
+    val allowEgress: Boolean = false, // explicit zero-trust opt-in per GitHub account
+    val verifiedLogin: String = "",
+    val lastStatus: String = "UNVERIFIED", // UNVERIFIED, VERIFIED, BLOCKED, ERROR
+    val lastStatusMessage: String = "Verify credentials after authorizing egress.",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Execution record and approval queue entry for Autonomous DevOps Pipelines.
+ */
+@Entity(
+    tableName = "autonomous_ops_runs",
+    foreignKeys = [
+        ForeignKey(
+            entity = WorkspaceProjectEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["projectId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["projectId"]), Index(value = ["accountId"])]
+)
+data class AutonomousOpsRunEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val projectId: Long,
+    val pipelineType: String, // FEATURE_PR_SHIP, FULL_CICD_RELEASE, PLATFORM_FANOUT_DEPLOY, REPO_TRIAGE_SYNC, WORKFLOW_DISPATCH
+    val title: String,
+    val initiatedBy: String, // USER, OPERATOR_AGENT, WEB_BRIDGE
+    val assignedAgent: String,
+    val targetRepo: String = "",
+    val targetBranch: String = "main",
+    val status: String, // PENDING_APPROVAL, RUNNING, SUCCEEDED, PARTIAL_BLOCKED, FAILED, REJECTED
+    val summary: String,
+    val stagesJson: String = "[]",
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long = 0L
+)
+
+/**
+ * Local uploaded runtime asset (.gguf model weights, .py automation/agent modules, configs/scripts)
+ * ingested directly inside Settings with automatic setup, metadata parsing, and activation.
+ */
+@Entity(
+    tableName = "local_runtime_assets",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"])]
+)
+data class LocalRuntimeAssetEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val fileName: String,
+    val assetType: String, // GGUF_MODEL, PYTHON_TOOL, RUNTIME_SCRIPT
+    val localPath: String,
+    val sourceUri: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val metadataSummary: String = "",
+    val detectedSymbols: String = "", // e.g., Python def/class names or GGUF quant/version
+    val generatedSetupScript: String = "",
+    val isActive: Boolean = false,
+    val autoConfigured: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Unified behind-the-scenes AI Thinking, Monitoring, Tracing & Transcript Ledger
+ * covering EVERY AI, model, and workforce agent across the entire platform.
+ */
+@Entity(
+    tableName = "ai_trace_events",
+    indices = [Index(value = ["accountId"]), Index(value = ["projectId"]), Index(value = ["createdAt"])]
+)
+data class AiTraceEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val projectId: Long = 0L,
+    val sourceComponent: String, // PRIMARY_OPERATOR, LOCAL_LLM, WORKFORCE_AGENT, AUTONOMOUS_DEVOPS, RUNTIME_AUTO_SETUP
+    val agentName: String,
+    val modelName: String,
+    val phase: String, // THINKING, DELEGATION, PROMPT_DISPATCH, RESPONSE_SYNTHESIS, TOOL_EXECUTION, OPS_PIPELINE
+    val systemPromptSnapshot: String = "",
+    val inputPrompt: String = "",
+    val thinkingTrace: String = "",
+    val outputTranscript: String = "",
+    val parametersJson: String = "{}",
+    val durationMs: Long = 0L,
+    val estimatedTokens: Int = 0,
+    val status: String = "COMPLETED", // COMPLETED, BLOCKED, ERROR
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Audit record for every 6-hour scheduled or manual backup export to the dedicated
+ * local Samsung folder and iconickass@proton.me.
+ */
+@Entity(tableName = "backup_export_records")
+data class BackupExportRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val triggerType: String, // SCHEDULED_6H, MANUAL_EXPORT, WEB_EXPORT
+    val traceCount: Int,
+    val localFolderStatus: String, // SAVED_SAMSUNG_SAF, SAVED_APP_VAULT, FAILED
+    val localFilePath: String,
+    val samsungFolderLabel: String,
+    val emailRecipient: String,
+    val emailDeliveryStatus: String, // RELAY_SENT, READY_FOR_PROTON_SHARE, BLOCKED_AIR_GAP, FAILED
+    val emailDetails: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+

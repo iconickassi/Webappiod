@@ -1,32 +1,59 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AiOpsPolicyEntity
+import com.example.data.local.AiTraceEventEntity
+import com.example.data.local.BackupExportRecordEntity
+import com.example.data.local.ConnectedPlatformEntity
+import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.FileSandboxManager
+import com.example.data.local.GitHubAccountEntity
+import com.example.data.local.LocalRuntimeAssetEntity
 import com.example.data.local.SecurityAuditEntity
 import com.example.data.local.SovereignIdeDatabase
+import com.example.data.local.WorkforceAgentEntity
 import com.example.data.local.WorkspaceFileEntity
 import com.example.data.local.WorkspaceProjectEntity
 import com.example.data.local.WorkspaceSnapshotEntity
 import com.example.data.preferences.LlmProviderType
+import com.example.data.preferences.ReasoningEffortLevel
 import com.example.data.preferences.SovereignPreferencesRepository
 import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.ai.AgentPatch
 import com.example.engine.ai.AutonomousAgentEngine
 import com.example.engine.ai.LocalLlmClient
+import com.example.engine.ai.LocalRuntimeAssetManager
 import com.example.engine.ai.ModelDiscoveryResult
-import com.example.engine.ai.ParsedAgentRun
+import com.example.engine.ai.ParsedOperatorMessage
+import com.example.engine.ai.UploadedAttachment
 import com.example.engine.ide.CodeDiagnostic
 import com.example.engine.ide.CodeDiagnosticsEngine
 import com.example.engine.ide.SovereignTerminalEngine
 import com.example.engine.ide.TerminalEntry
+import com.example.engine.integrations.AutonomousDevOpsEngine
+import com.example.engine.integrations.ConnectedPlatformClient
+import com.example.engine.integrations.GitHubBranchInfo
+import com.example.engine.integrations.GitHubIntegrationClient
+import com.example.engine.integrations.GitHubIssueInfo
+import com.example.engine.integrations.GitHubPullRequestInfo
+import com.example.engine.integrations.GitHubRepoSummary
+import com.example.engine.integrations.GitHubResult
+import com.example.engine.integrations.GitHubWorkflowRunInfo
+import com.example.engine.integrations.OpsPipelinePlaybook
+import com.example.engine.integrations.ParsedOpsRun
+import com.example.engine.integrations.PlatformDispatchResult
 import com.example.engine.security.ZeroTrustGuard
+import com.example.engine.telemetry.TraceBackupExportManager
 import com.example.engine.web.EmbeddedWebIdeServer
 import com.example.engine.web.WebServerState
+import com.example.ui.theme.DesignCustomization
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,10 +69,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class IdeDestination(val route: String, val label: String) {
-    WORKSPACE("workspace", "Workspace"),
-    AGENT("agent", "Agent"),
-    WEB_BRIDGE("web_bridge", "Web IDE"),
-    ZERO_TRUST("zero_trust", "Zero Trust")
+    OPERATOR("operator", "Operator"),
+    WORKSPACE("workspace", "IDE"),
+    AI_OPS("ai_ops", "AI Ops"),
+    WEB_BRIDGE("web_bridge", "Web App"),
+    ENTERPRISE("enterprise", "Enterprise")
 }
 
 enum class BottomPaneTab { TERMINAL, DIAGNOSTICS, PREVIEW }
@@ -68,6 +96,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val llmClient = LocalLlmClient(repository)
     private val agentEngine = AutonomousAgentEngine(repository, llmClient)
     private val terminalEngine = SovereignTerminalEngine(repository)
+    private val githubClient = GitHubIntegrationClient(repository)
+    private val platformClient = ConnectedPlatformClient(repository, githubClient)
+    private val devOpsEngine = AutonomousDevOpsEngine(repository, githubClient, platformClient)
+    private val runtimeAssetManager = LocalRuntimeAssetManager(application, repository)
+    private val traceBackupManager = TraceBackupExportManager(application, repository)
 
     val settings: StateFlow<SovereignSettings> = prefsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -79,15 +112,31 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         repository = repository,
         agentEngine = agentEngine,
         terminalEngine = terminalEngine,
+        githubClient = githubClient,
+        devOpsEngine = devOpsEngine,
+        traceBackupManager = traceBackupManager,
         settingsProvider = { settings.value }
     )
     val webServerState: StateFlow<WebServerState> = webServer.state
 
-    val projects: StateFlow<List<WorkspaceProjectEntity>> = repository.observeProjects().stateIn(
+    val accounts: StateFlow<List<EnterpriseAccountEntity>> = repository.observeAccounts().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
+
+    private val _selectedAccountId = MutableStateFlow(1L)
+    val selectedAccountId: StateFlow<Long> = _selectedAccountId.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val workforce: StateFlow<List<WorkforceAgentEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeWorkforce(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val projects: StateFlow<List<WorkspaceProjectEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeProjectsForAccount(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedProjectId = MutableStateFlow<Long?>(null)
     val selectedProjectId: StateFlow<Long?> = _selectedProjectId.asStateFlow()
@@ -98,16 +147,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val snapshots: StateFlow<List<WorkspaceSnapshotEntity>> = _selectedProjectId
-        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else repository.observeSnapshots(id) }
+    val operatorMessages: StateFlow<List<ParsedOperatorMessage>> = _selectedProjectId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList())
+            else repository.observeOperatorChat(id).map { list -> list.map(AutonomousAgentEngine::parseOperatorMessage) }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val agentRuns: StateFlow<List<ParsedAgentRun>> = _selectedProjectId
-        .flatMapLatest { id ->
-            if (id == null) flowOf(emptyList())
-            else repository.observeAgentRuns(id).map { list -> list.map(AutonomousAgentEngine::parseRun) }
-        }
+    val snapshots: StateFlow<List<WorkspaceSnapshotEntity>> = _selectedProjectId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else repository.observeSnapshots(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val auditLogs: StateFlow<List<SecurityAuditEntity>> = repository.observeAuditLogs().stateIn(
@@ -115,6 +164,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
+
+    private val _pendingAttachments = MutableStateFlow<List<UploadedAttachment>>(emptyList())
+    val pendingAttachments: StateFlow<List<UploadedAttachment>> = _pendingAttachments.asStateFlow()
 
     private val _editorBuffer = MutableStateFlow(EditorBufferState())
     val editorBuffer: StateFlow<EditorBufferState> = _editorBuffer.asStateFlow()
@@ -126,7 +178,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         listOf(
             TerminalEntry(
                 command = "boot",
-                output = "Aegis Sovereign Sandbox Shell initialized. Air-Gap Zero-Trust active.\nType 'help' for workspace commands."
+                output = "Aegis Enterprise Sandbox Shell ready. Zero-Trust Air-Gap active.\nType 'help' for workspace commands."
             )
         )
     )
@@ -138,8 +190,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val _previewConsole = MutableStateFlow<List<String>>(emptyList())
     val previewConsole: StateFlow<List<String>> = _previewConsole.asStateFlow()
 
-    private val _isAgentRunning = MutableStateFlow(false)
-    val isAgentRunning: StateFlow<Boolean> = _isAgentRunning.asStateFlow()
+    private val _isOperatorBusy = MutableStateFlow(false)
+    val isOperatorBusy: StateFlow<Boolean> = _isOperatorBusy.asStateFlow()
 
     private val _discoveredModels = MutableStateFlow<List<String>>(emptyList())
     val discoveredModels: StateFlow<List<String>> = _discoveredModels.asStateFlow()
@@ -147,19 +199,106 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val _discoveryStatus = MutableStateFlow<String?>(null)
     val discoveryStatus: StateFlow<String?> = _discoveryStatus.asStateFlow()
 
+    private val _githubRepos = MutableStateFlow<List<GitHubRepoSummary>>(emptyList())
+    val githubRepos: StateFlow<List<GitHubRepoSummary>> = _githubRepos.asStateFlow()
+
+    private val _githubStatus = MutableStateFlow<String?>(null)
+    val githubStatus: StateFlow<String?> = _githubStatus.asStateFlow()
+
+    private val _isGithubBusy = MutableStateFlow(false)
+    val isGithubBusy: StateFlow<Boolean> = _isGithubBusy.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val aiOpsPolicy: StateFlow<AiOpsPolicyEntity?> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeAiOpsPolicy(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val githubAccounts: StateFlow<List<GitHubAccountEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeGitHubAccounts(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val connectedPlatforms: StateFlow<List<ConnectedPlatformEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeConnectedPlatforms(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val opsRuns: StateFlow<List<ParsedOpsRun>> = _selectedProjectId
+        .flatMapLatest { pid ->
+            if (pid == null) flowOf(emptyList())
+            else repository.observeOpsRunsForProject(pid).map { list -> list.map(AutonomousDevOpsEngine::parseRun) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _githubBranches = MutableStateFlow<List<GitHubBranchInfo>>(emptyList())
+    val githubBranches: StateFlow<List<GitHubBranchInfo>> = _githubBranches.asStateFlow()
+
+    private val _githubPullRequests = MutableStateFlow<List<GitHubPullRequestInfo>>(emptyList())
+    val githubPullRequests: StateFlow<List<GitHubPullRequestInfo>> = _githubPullRequests.asStateFlow()
+
+    private val _githubWorkflowRuns = MutableStateFlow<List<GitHubWorkflowRunInfo>>(emptyList())
+    val githubWorkflowRuns: StateFlow<List<GitHubWorkflowRunInfo>> = _githubWorkflowRuns.asStateFlow()
+
+    private val _githubIssues = MutableStateFlow<List<GitHubIssueInfo>>(emptyList())
+    val githubIssues: StateFlow<List<GitHubIssueInfo>> = _githubIssues.asStateFlow()
+
+    private val _isOpsBusy = MutableStateFlow(false)
+    val isOpsBusy: StateFlow<Boolean> = _isOpsBusy.asStateFlow()
+
+    private val _opsLiveStatus = MutableStateFlow<String?>(null)
+    val opsLiveStatus: StateFlow<String?> = _opsLiveStatus.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val runtimeAssets: StateFlow<List<LocalRuntimeAssetEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeRuntimeAssets(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val aiTraces: StateFlow<List<AiTraceEventEntity>> = repository.observeAllAiTraces().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val backupExports: StateFlow<List<BackupExportRecordEntity>> = repository.observeBackupExports().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    private val _isRuntimeBusy = MutableStateFlow(false)
+    val isRuntimeBusy: StateFlow<Boolean> = _isRuntimeBusy.asStateFlow()
+
+    private val _isBackupBusy = MutableStateFlow(false)
+    val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
+
+    private val _latestBackupShareUri = MutableStateFlow<Uri?>(null)
+    val latestBackupShareUri: StateFlow<Uri?> = _latestBackupShareUri.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     init {
         viewModelScope.launch {
-            repository.ensureStarterWorkspaces()
-            val all = repository.getProjectsOnce()
-            if (all.isNotEmpty() && _selectedProjectId.value == null) {
-                selectProject(all.first().id)
+            val defaultAccountId = repository.ensureEnterpriseSeedData()
+            val allAccounts = repository.getAccountsOnce()
+            val savedSettings = prefsRepo.getSettingsOnce()
+            val activeAcc = if (allAccounts.any { it.id == savedSettings.activeAccountId }) savedSettings.activeAccountId else defaultAccountId
+            selectAccount(activeAcc)
+
+            // Strict Zero-Trust: never auto-open network listeners while Master Air-Gap is ON.
+            if (!savedSettings.airGapEnforced && !webServerState.value.isRunning) {
+                webServer.start(savedSettings.webServerPort, savedSettings.webServerBindLan)
             }
+
+            // Ensure 6-hour periodic AI trace & transcript backup JobScheduler is active
+            TraceBackupExportManager.schedulePeriodicBackup(
+                context = getApplication(),
+                enabled = savedSettings.autoBackupEnabled,
+                intervalHours = savedSettings.backupIntervalHours
+            )
         }
 
-        // Keep diagnostics and active file synced when files update from Web IDE or Agent
         viewModelScope.launch {
             projectFiles.collect { files ->
                 val currentPath = _editorBuffer.value.activeFilePath
@@ -170,24 +309,223 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val match = files.find { it.relativePath == currentPath }
                 if (match == null) {
-                    val first = files.first()
-                    openFileInternal(first)
+                    openFileInternal(files.first())
                 } else if (!_editorBuffer.value.isDirty && match.content != _editorBuffer.value.content) {
                     openFileInternal(match)
                 }
                 refreshDiagnostics(files)
+                rebuildPreviewBundle(files)
             }
         }
     }
 
-    fun consumeSnackbar() {
-        _snackbarMessage.value = null
+    fun consumeSnackbar() { _snackbarMessage.value = null }
+    fun showMessage(msg: String) { _snackbarMessage.value = msg }
+
+    // --- Enterprise Accounts & Workforce ---
+    fun selectAccount(accountId: Long) {
+        _selectedAccountId.value = accountId
+        viewModelScope.launch {
+            prefsRepo.updateActiveAccount(accountId)
+            val accProjects = repository.getProjectsForAccountOnce(accountId)
+            if (accProjects.isNotEmpty()) {
+                selectProject(accProjects.first().id)
+            } else {
+                _selectedProjectId.value = null
+                _editorBuffer.value = EditorBufferState()
+            }
+        }
     }
 
-    fun showMessage(msg: String) {
-        _snackbarMessage.value = msg
+    fun createAccount(orgName: String, handle: String, tier: String) {
+        viewModelScope.launch {
+            val id = repository.createAccount(orgName, handle, tier)
+            selectAccount(id)
+            showMessage("Provisioned isolated account '$orgName'")
+        }
     }
 
+    fun deleteAccount(accountId: Long) {
+        viewModelScope.launch {
+            val all = repository.getAccountsOnce()
+            if (all.size <= 1) {
+                showMessage("Cannot delete the last sovereign account")
+                return@launch
+            }
+            repository.deleteAccount(accountId)
+            val remaining = repository.getAccountsOnce()
+            remaining.firstOrNull()?.let { selectAccount(it.id) }
+            showMessage("Account purged from local vault")
+        }
+    }
+
+    fun addWorkforceAgent(name: String, role: String, directive: String, autonomy: String, accentHex: String) {
+        viewModelScope.launch {
+            repository.upsertWorkforceAgent(
+                WorkforceAgentEntity(
+                    accountId = _selectedAccountId.value,
+                    name = name.trim(),
+                    role = role,
+                    directive = directive.trim(),
+                    autonomyLevel = autonomy,
+                    accentHex = accentHex,
+                    enabled = true
+                )
+            )
+            showMessage("Added specialist agent '$name'")
+        }
+    }
+
+    fun toggleWorkforceAgent(agent: WorkforceAgentEntity) {
+        viewModelScope.launch {
+            repository.upsertWorkforceAgent(agent.copy(enabled = !agent.enabled))
+        }
+    }
+
+    fun updateWorkforceAgent(agent: WorkforceAgentEntity) {
+        viewModelScope.launch {
+            repository.upsertWorkforceAgent(agent)
+            showMessage("Updated system prompt for '${agent.name}'")
+        }
+    }
+
+    fun deleteWorkforceAgent(agent: WorkforceAgentEntity) {
+        if (agent.role == "PRIMARY_OPERATOR") return
+        viewModelScope.launch {
+            repository.deleteWorkforceAgent(agent.id)
+            showMessage("Removed agent '${agent.name}'")
+        }
+    }
+
+    // --- Primary Operator Chat & Multi-File Upload ---
+    fun attachUploadedFiles(uris: List<Uri>) {
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                val resolver = getApplication<Application>().contentResolver
+                uris.mapNotNull { uri ->
+                    runCatching {
+                        var displayName = "upload_${System.currentTimeMillis()}.txt"
+                        var size = 0L
+                        resolver.query(uri, null, null, null, null)?.use { c ->
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (c.moveToFirst()) {
+                                if (nameIdx >= 0) displayName = c.getString(nameIdx) ?: displayName
+                                if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+                            }
+                        }
+                        val cleanName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val mime = resolver.getType(uri) ?: "text/plain"
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                        val actualSize = if (size > 0) size else bytes.size.toLong()
+                        val textSnippet = if (mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") || mime.contains("javascript") || cleanName.substringAfterLast('.', "").lowercase() in setOf("kt", "java", "py", "ts", "tsx", "js", "html", "css", "md", "yaml", "yml", "sql", "rs", "go", "cpp", "txt", "csv")) {
+                            String(bytes.take(48_000).toByteArray(), Charsets.UTF_8)
+                        } else {
+                            "[Binary attachment: $cleanName ($mime, $actualSize bytes)]"
+                        }
+                        UploadedAttachment(
+                            fileName = cleanName,
+                            mimeType = mime,
+                            sizeBytes = actualSize,
+                            textSnippet = textSnippet,
+                            workspacePath = "uploads/$cleanName"
+                        )
+                    }.getOrNull()
+                }
+            }
+            if (added.isNotEmpty()) {
+                _pendingAttachments.update { it + added }
+                showMessage("Attached ${added.size} file(s) for Primary Operator")
+            }
+        }
+    }
+
+    fun removePendingAttachment(fileName: String) {
+        _pendingAttachments.update { list -> list.filterNot { it.fileName == fileName } }
+    }
+
+    fun sendOperatorCommand(prompt: String) {
+        val projectId = _selectedProjectId.value ?: return
+        if (prompt.isBlank() || _isOperatorBusy.value) return
+        val attachments = _pendingAttachments.value
+        _pendingAttachments.value = emptyList()
+        viewModelScope.launch {
+            _isOperatorBusy.value = true
+            try {
+                if (_editorBuffer.value.isDirty && _editorBuffer.value.activeFilePath != null) {
+                    repository.saveFile(projectId, _editorBuffer.value.activeFilePath!!, _editorBuffer.value.content, actor = "IDE_AUTOSAVE")
+                    _editorBuffer.update { it.copy(isDirty = false) }
+                }
+                val result = agentEngine.executeOperatorCommand(
+                    accountId = _selectedAccountId.value,
+                    projectId = projectId,
+                    prompt = prompt,
+                    attachments = attachments,
+                    activeFilePath = _editorBuffer.value.activeFilePath,
+                    workforce = workforce.value,
+                    settings = settings.value
+                )
+                rebuildPreviewBundle(repository.getFilesOnce(projectId))
+                if (result.patches.isNotEmpty()) {
+                    showMessage("Operator built ${result.patches.size} file(s) — Live Preview ready")
+                }
+            } finally {
+                _isOperatorBusy.value = false
+            }
+        }
+    }
+
+    fun applyOperatorPatches(messageId: Long, patches: List<AgentPatch>) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            agentEngine.applyPatches(projectId, messageId, patches)
+            rebuildPreviewBundle(repository.getFilesOnce(projectId))
+            showMessage("Applied ${patches.size} Operator file(s)")
+        }
+    }
+
+    fun revertOperatorPatches(messageId: Long, patches: List<AgentPatch>) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            agentEngine.revertPatches(projectId, messageId, patches)
+            rebuildPreviewBundle(repository.getFilesOnce(projectId))
+            showMessage("Reverted Operator changes")
+        }
+    }
+
+    fun generateHandoffBrief() {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            val project = repository.getProjectById(projectId) ?: return@launch
+            val account = repository.getAccountById(project.accountId)
+            val files = repository.getFilesOnce(projectId)
+            val diags = files.flatMap { CodeDiagnosticsEngine.analyzeFile(it.relativePath, it.language, it.content) }
+            val brief = buildString {
+                appendLine("# Desktop & Team Engineering Handoff Brief")
+                appendLine()
+                appendLine("- **Organization / Account:** ${account?.orgName ?: "Sovereign"} (`${account?.isolationNamespace ?: "local"}`)")
+                appendLine("- **Project:** ${project.name}")
+                appendLine("- **GitHub Target:** ${project.githubRepo.ifBlank { "Not linked yet (export ZIP or link in Enterprise > GitHub)" }} (${project.githubBranch})")
+                appendLine("- **Files Included:** ${files.size}")
+                appendLine("- **Static Diagnostics / Security Findings:** ${diags.size}")
+                appendLine()
+                appendLine("## File Inventory & SHA-256 Checksums")
+                files.forEach { f ->
+                    appendLine("- `${f.relativePath}` (${f.language}, `${f.sha256.take(16)}`)")
+                }
+                appendLine()
+                appendLine("## Desktop / Laptop Continuation Steps")
+                appendLine("1. Export ZIP via **Enterprise > GitHub & Deploy > Export ZIP** OR push directly via **Commit & Push**.")
+                appendLine("2. Open the extracted folder in VS Code / Android Studio / JetBrains IDE.")
+                appendLine("3. Or keep developing live from any browser on your LAN via the **Web App** tab.")
+            }
+            val saved = repository.saveFile(projectId, "HANDOFF_BRIEF.md", brief, actor = "HANDOFF_GEN")
+            openFileInternal(saved)
+            showMessage("Generated HANDOFF_BRIEF.md for desktop continuation")
+        }
+    }
+
+    // --- Projects, Editor & Preview ---
     fun selectProject(projectId: Long) {
         if (_selectedProjectId.value == projectId) return
         _selectedProjectId.value = projectId
@@ -200,41 +538,32 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openFile(file: WorkspaceFileEntity) {
-        openFileInternal(file)
-    }
+    fun openFile(file: WorkspaceFileEntity) = openFileInternal(file)
 
     private fun openFileInternal(file: WorkspaceFileEntity) {
         _editorBuffer.value = EditorBufferState(
             activeFilePath = file.relativePath,
             content = file.content,
             language = file.language,
-            isDirty = false,
-            undoStack = emptyList(),
-            redoStack = emptyList()
+            isDirty = false
         )
     }
 
     fun updateEditorContent(newContent: String) {
         val current = _editorBuffer.value
         if (current.content == newContent) return
-        val nextUndo = (current.undoStack + current.content).takeLast(30)
         _editorBuffer.value = current.copy(
             content = newContent,
             isDirty = true,
-            undoStack = nextUndo,
+            undoStack = (current.undoStack + current.content).takeLast(30),
             redoStack = emptyList()
         )
         val path = current.activeFilePath ?: return
         val singleDiags = CodeDiagnosticsEngine.analyzeFile(path, current.language, newContent)
-        val otherDiags = _diagnostics.value.filter { it.filePath != path }
-        _diagnostics.value = singleDiags + otherDiags
+        _diagnostics.value = singleDiags + _diagnostics.value.filter { it.filePath != path }
     }
 
-    fun insertEditorSnippet(snippet: String) {
-        val current = _editorBuffer.value
-        updateEditorContent(current.content + snippet)
-    }
+    fun insertEditorSnippet(snippet: String) = updateEditorContent(_editorBuffer.value.content + snippet)
 
     fun undoEditor() {
         val current = _editorBuffer.value
@@ -273,15 +602,13 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun formatActiveFile() {
         val buf = _editorBuffer.value
         if (buf.activeFilePath == null) return
-        val formatted = CodeDiagnosticsEngine.formatCode(buf.language, buf.content)
-        updateEditorContent(formatted)
+        updateEditorContent(CodeDiagnosticsEngine.formatCode(buf.language, buf.content))
         saveActiveFile()
     }
 
     fun createNewFile(rawPath: String) {
         val projectId = _selectedProjectId.value ?: return
-        val clean = ZeroTrustGuard.sanitizeRelativePath(rawPath)
-        if (clean == null) {
+        val clean = ZeroTrustGuard.sanitizeRelativePath(rawPath) ?: run {
             showMessage("Invalid path. Avoid leading slashes or '..'")
             return
         }
@@ -298,9 +625,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             repository.deleteFile(projectId, relativePath, actor = "IDE_USER")
             if (_editorBuffer.value.activeFilePath == relativePath) {
                 val remaining = repository.getFilesOnce(projectId)
-                remaining.firstOrNull()?.let { openFileInternal(it) } ?: run {
-                    _editorBuffer.value = EditorBufferState()
-                }
+                remaining.firstOrNull()?.let { openFileInternal(it) } ?: run { _editorBuffer.value = EditorBufferState() }
             }
             showMessage("Deleted $relativePath")
         }
@@ -308,24 +633,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createProject(name: String, description: String, templateType: String) {
         viewModelScope.launch {
-            val id = repository.createProject(name, description, templateType)
+            val id = repository.createProject(_selectedAccountId.value, name, description, templateType)
             selectProject(id)
-            showMessage("Created sovereign workspace '$name'")
-        }
-    }
-
-    fun deleteCurrentProject() {
-        val id = _selectedProjectId.value ?: return
-        viewModelScope.launch {
-            repository.deleteProject(id)
-            val remaining = repository.getProjectsOnce()
-            if (remaining.isNotEmpty()) {
-                selectProject(remaining.first().id)
-            } else {
-                _selectedProjectId.value = null
-                _editorBuffer.value = EditorBufferState()
-            }
-            showMessage("Workspace purged from local vault")
+            showMessage("Created project '$name'")
         }
     }
 
@@ -333,12 +643,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         val projectId = _selectedProjectId.value ?: return
         viewModelScope.launch {
             if (_editorBuffer.value.isDirty && _editorBuffer.value.activeFilePath != null) {
-                repository.saveFile(
-                    projectId,
-                    _editorBuffer.value.activeFilePath!!,
-                    _editorBuffer.value.content,
-                    actor = "IDE_PREVIEW"
-                )
+                repository.saveFile(projectId, _editorBuffer.value.activeFilePath!!, _editorBuffer.value.content, actor = "IDE_PREVIEW")
                 _editorBuffer.update { it.copy(isDirty = false) }
             }
             _previewConsole.value = emptyList()
@@ -346,96 +651,440 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun appendPreviewConsole(line: String) {
-        _previewConsole.update { (it + line).takeLast(40) }
-    }
+    fun appendPreviewConsole(line: String) { _previewConsole.update { (it + line).takeLast(40) } }
 
     private fun rebuildPreviewBundle(files: List<WorkspaceFileEntity>) {
-        val map = files.associate { it.relativePath to it.content }
-        _previewHtml.value = EmbeddedWebIdeServer.bundleHtmlPreview(map)
+        _previewHtml.value = EmbeddedWebIdeServer.bundleHtmlPreview(files.associate { it.relativePath to it.content })
     }
 
     private fun refreshDiagnostics(files: List<WorkspaceFileEntity>) {
-        _diagnostics.value = files.flatMap {
-            CodeDiagnosticsEngine.analyzeFile(it.relativePath, it.language, it.content)
-        }
+        _diagnostics.value = files.flatMap { CodeDiagnosticsEngine.analyzeFile(it.relativePath, it.language, it.content) }
     }
 
     // --- Terminal ---
     fun runTerminalCommand(command: String) {
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return
-        if (trimmed.equals("clear", ignoreCase = true)) {
-            _terminalLogs.value = emptyList()
-            return
-        }
+        if (trimmed.equals("clear", ignoreCase = true)) { _terminalLogs.value = emptyList(); return }
         val projectId = _selectedProjectId.value ?: return
         viewModelScope.launch {
-            val activeUrl = if (webServerState.value.isRunning) {
-                webServerState.value.lanUrl ?: webServerState.value.loopbackUrl
-            } else null
+            val activeUrl = if (webServerState.value.isRunning) webServerState.value.lanUrl ?: webServerState.value.loopbackUrl else null
             val entry = terminalEngine.execute(trimmed, projectId, settings.value, activeUrl)
             _terminalLogs.update { (it + entry).takeLast(60) }
         }
     }
 
-    // --- Autonomous Agent ---
-    fun runAutonomousAgent(prompt: String) {
-        val projectId = _selectedProjectId.value ?: return
-        if (prompt.isBlank() || _isAgentRunning.value) return
+    // --- Multi-Account GitHub Vault & Per-Project Dedicated Binding ---
+    fun upsertGitHubAccount(account: GitHubAccountEntity) {
         viewModelScope.launch {
-            _isAgentRunning.value = true
+            val clean = account.copy(
+                enterpriseAccountId = _selectedAccountId.value,
+                label = account.label.trim().ifBlank { "GitHub Account" },
+                username = account.username.trim().removePrefix("@"),
+                defaultOwner = account.defaultOwner.trim().removePrefix("@"),
+                personalAccessToken = account.personalAccessToken.trim()
+            )
+            repository.upsertGitHubAccount(clean)
+            showMessage("Saved GitHub account '${clean.label}' (egress ${if (clean.allowEgress) "ON" else "LOCKED"})")
+        }
+    }
+
+    fun deleteGitHubAccount(githubAccountId: Long) {
+        viewModelScope.launch {
+            repository.deleteGitHubAccount(githubAccountId)
+            showMessage("Removed GitHub account and detached project bindings")
+        }
+    }
+
+    fun assignGitHubAccountToActiveProject(githubAccountId: Long?) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            repository.assignGitHubAccountToProject(projectId, githubAccountId, actor = "IDE_USER")
+            val label = githubAccountId?.let { id -> githubAccounts.value.find { it.id == id }?.label }
+            showMessage(
+                if (label != null) "Project bound exclusively to GitHub account '$label'"
+                else "Project set to Local-Only (no GitHub account assigned)"
+            )
+        }
+    }
+
+    fun verifyGitHubAccount(account: GitHubAccountEntity) {
+        viewModelScope.launch {
+            _isGithubBusy.value = true
+            _githubStatus.value = "Verifying '${account.label}' against api.github.com..."
             try {
-                if (_editorBuffer.value.isDirty && _editorBuffer.value.activeFilePath != null) {
-                    repository.saveFile(
-                        projectId,
-                        _editorBuffer.value.activeFilePath!!,
-                        _editorBuffer.value.content,
-                        actor = "IDE_AUTOSAVE"
-                    )
-                    _editorBuffer.update { it.copy(isDirty = false) }
-                }
-                val result = agentEngine.executeTask(
-                    projectId = projectId,
-                    prompt = prompt,
-                    activeFilePath = _editorBuffer.value.activeFilePath,
-                    settings = settings.value
-                )
-                if (result.entity.status == "APPLIED") {
-                    rebuildPreviewBundle(repository.getFilesOnce(projectId))
-                    showMessage("Agent synthesized & auto-applied ${result.patches.size} patch(es)")
-                } else {
-                    showMessage("Agent planned ${result.patches.size} patch(es) for review")
+                when (val auth = githubClient.verifyAccount(settings.value, account)) {
+                    is GitHubResult.Success -> {
+                        _githubStatus.value = "[${account.label}] ${auth.message}"
+                        when (val repos = githubClient.listRepositories(settings.value, account)) {
+                            is GitHubResult.Success -> _githubRepos.value = repos.data
+                            is GitHubResult.BlockedByZeroTrust -> _githubStatus.value = "ZERO-TRUST: ${repos.reason}"
+                            is GitHubResult.Error -> _githubStatus.value = repos.message
+                        }
+                    }
+                    is GitHubResult.BlockedByZeroTrust -> _githubStatus.value = "ZERO-TRUST: ${auth.reason}"
+                    is GitHubResult.Error -> _githubStatus.value = auth.message
                 }
             } finally {
-                _isAgentRunning.value = false
+                _isGithubBusy.value = false
             }
         }
     }
 
-    fun applyAgentPatches(runId: Long, patches: List<AgentPatch>) {
-        val projectId = _selectedProjectId.value ?: return
+    fun saveGithubConfig(token: String, defaultOwner: String, allowEgress: Boolean) {
         viewModelScope.launch {
-            agentEngine.applyPatches(projectId, runId, patches)
-            val files = repository.getFilesOnce(projectId)
-            patches.firstOrNull()?.let { p ->
-                files.find { it.relativePath == p.relativePath }?.let { openFileInternal(it) }
+            prefsRepo.updateGithubConfig(token, defaultOwner, allowEgress)
+            showMessage("Saved GitHub integration policy locally")
+        }
+    }
+
+    fun verifyGitHubConnection() {
+        viewModelScope.launch {
+            _isGithubBusy.value = true
+            val projectId = _selectedProjectId.value
+            val dedicated = projectId?.let { repository.resolveGitHubAccountForProject(_selectedAccountId.value, it) }
+            _githubStatus.value = "Authenticating ${dedicated?.label ?: "default GitHub"} with api.github.com..."
+            try {
+                when (val auth = githubClient.verifyAccount(settings.value, dedicated)) {
+                    is GitHubResult.Success -> {
+                        _githubStatus.value = auth.message
+                        when (val repos = githubClient.listRepositories(settings.value, dedicated)) {
+                            is GitHubResult.Success -> _githubRepos.value = repos.data
+                            is GitHubResult.BlockedByZeroTrust -> _githubStatus.value = "ZERO-TRUST: ${repos.reason}"
+                            is GitHubResult.Error -> _githubStatus.value = repos.message
+                        }
+                    }
+                    is GitHubResult.BlockedByZeroTrust -> _githubStatus.value = "ZERO-TRUST: ${auth.reason}"
+                    is GitHubResult.Error -> _githubStatus.value = auth.message
+                }
+            } finally {
+                _isGithubBusy.value = false
             }
-            rebuildPreviewBundle(files)
-            showMessage("Applied ${patches.size} patch(es) with auto-rollback snapshot")
         }
     }
 
-    fun revertAgentPatches(runId: Long, patches: List<AgentPatch>) {
+    fun pullFromGitHub(ownerRepo: String, branch: String) {
         val projectId = _selectedProjectId.value ?: return
         viewModelScope.launch {
-            agentEngine.revertPatches(projectId, runId, patches)
-            rebuildPreviewBundle(repository.getFilesOnce(projectId))
-            showMessage("Reverted agent patches")
+            _isGithubBusy.value = true
+            val dedicated = repository.resolveGitHubAccountForProject(_selectedAccountId.value, projectId)
+            _githubStatus.value = "Pulling $ownerRepo ($branch) via ${dedicated?.label ?: "unassigned account"}..."
+            try {
+                when (val r = githubClient.pullRepositoryIntoWorkspace(settings.value, projectId, ownerRepo, branch, account = dedicated)) {
+                    is GitHubResult.Success -> {
+                        _githubStatus.value = r.message
+                        showMessage(r.message)
+                    }
+                    is GitHubResult.BlockedByZeroTrust -> _githubStatus.value = "ZERO-TRUST: ${r.reason}"
+                    is GitHubResult.Error -> _githubStatus.value = r.message
+                }
+            } finally {
+                _isGithubBusy.value = false
+            }
         }
     }
 
-    // --- Snapshots & SAF Backup ---
+    fun pushToGitHub(ownerRepo: String, branch: String, commitMsg: String) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            _isGithubBusy.value = true
+            val dedicated = repository.resolveGitHubAccountForProject(_selectedAccountId.value, projectId, instructionHint = commitMsg)
+            _githubStatus.value = "Committing & pushing to $ownerRepo@$branch via ${dedicated?.label ?: "unassigned account"}..."
+            try {
+                val files = repository.getFilesOnce(projectId)
+                when (val r = githubClient.pushWorkspaceToGitHub(settings.value, projectId, ownerRepo, branch, files, commitMsg, account = dedicated)) {
+                    is GitHubResult.Success -> {
+                        _githubStatus.value = r.message
+                        showMessage(r.message)
+                    }
+                    is GitHubResult.BlockedByZeroTrust -> _githubStatus.value = "ZERO-TRUST: ${r.reason}"
+                    is GitHubResult.Error -> _githubStatus.value = r.message
+                }
+            } finally {
+                _isGithubBusy.value = false
+            }
+        }
+    }
+
+    fun saveAndTriggerWebhook(url: String) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            prefsRepo.updateWebhookDeployUrl(url)
+            val project = repository.getProjectById(projectId) ?: return@launch
+            val snap = repository.createSnapshot(projectId, "Pre-deploy webhook snapshot", actor = "DEPLOY")
+            val updatedSettings = settings.value.copy(webhookDeployUrl = url.trim())
+            when (val res = githubClient.triggerDeployWebhook(updatedSettings, project.name, snap.commitHash)) {
+                is GitHubResult.Success -> showMessage(res.message)
+                is GitHubResult.BlockedByZeroTrust -> showMessage("ZERO-TRUST: ${res.reason}")
+                is GitHubResult.Error -> showMessage(res.message)
+            }
+        }
+    }
+
+    // --- AI Management & Autonomous GitHub / Connected Platforms DevOps ---
+    fun updateAiOpsPolicy(policy: AiOpsPolicyEntity) {
+        viewModelScope.launch {
+            repository.saveAiOpsPolicy(policy.copy(accountId = _selectedAccountId.value))
+            showMessage("AI Ops governance updated (${policy.autonomyMode.replace('_', ' ')})")
+        }
+    }
+
+    fun toggleEmergencyFreeze() {
+        viewModelScope.launch {
+            val current = repository.getOrCreateAiOpsPolicy(_selectedAccountId.value)
+            val nextMode = if (current.autonomyMode == "EMERGENCY_FREEZE") "SUPERVISED_APPROVAL" else "EMERGENCY_FREEZE"
+            repository.saveAiOpsPolicy(current.copy(autonomyMode = nextMode))
+            showMessage(
+                if (nextMode == "EMERGENCY_FREEZE") "AI OPS FROZEN: Autonomous remote pipelines halted"
+                else "AI Ops resumed in Supervised Approval mode"
+            )
+        }
+    }
+
+    fun upsertConnectedPlatform(platform: ConnectedPlatformEntity) {
+        viewModelScope.launch {
+            repository.upsertConnectedPlatform(platform.copy(accountId = _selectedAccountId.value))
+            showMessage("Saved connector '${platform.name}'")
+        }
+    }
+
+    fun deleteConnectedPlatform(platformId: Long) {
+        viewModelScope.launch {
+            repository.deleteConnectedPlatform(platformId)
+            showMessage("Removed connected platform")
+        }
+    }
+
+    fun probeConnectedPlatform(platform: ConnectedPlatformEntity) {
+        viewModelScope.launch {
+            _isOpsBusy.value = true
+            _opsLiveStatus.value = "Probing ${platform.name} through Zero-Trust Firewall..."
+            try {
+                val dedicatedGh = _selectedProjectId.value?.let {
+                    repository.resolveGitHubAccountForProject(_selectedAccountId.value, it)
+                }
+                when (val r = platformClient.probePlatform(platform, settings.value, githubAccount = dedicatedGh)) {
+                    is PlatformDispatchResult.Success -> {
+                        _opsLiveStatus.value = r.message
+                        showMessage(r.message)
+                    }
+                    is PlatformDispatchResult.BlockedByZeroTrust -> {
+                        _opsLiveStatus.value = "ZERO-TRUST: ${r.reason}"
+                        showMessage("ZERO-TRUST: ${r.reason}")
+                    }
+                    is PlatformDispatchResult.Error -> {
+                        _opsLiveStatus.value = r.message
+                        showMessage(r.message)
+                    }
+                }
+            } finally {
+                _isOpsBusy.value = false
+            }
+        }
+    }
+
+    fun dispatchConnectedPlatform(platform: ConnectedPlatformEntity) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            _isOpsBusy.value = true
+            _opsLiveStatus.value = "Dispatching ${platform.name} (${platform.environmentLabel})..."
+            try {
+                val project = repository.getProjectById(projectId) ?: return@launch
+                val dedicatedGh = repository.resolveGitHubAccountForProject(_selectedAccountId.value, projectId)
+                val snap = repository.createSnapshot(projectId, "Pre-dispatch ${platform.name}", actor = "PLATFORM_OPS")
+                when (val r = platformClient.dispatchPlatformDeploy(
+                    platform = platform,
+                    settings = settings.value,
+                    projectName = project.name,
+                    repoSlug = project.githubRepo,
+                    branch = project.githubBranch.ifBlank { "main" },
+                    commitHash = snap.commitHash,
+                    actor = "OPS_MANUAL",
+                    githubAccount = dedicatedGh
+                )) {
+                    is PlatformDispatchResult.Success -> {
+                        _opsLiveStatus.value = r.message
+                        showMessage(r.message)
+                    }
+                    is PlatformDispatchResult.BlockedByZeroTrust -> {
+                        _opsLiveStatus.value = "ZERO-TRUST: ${r.reason}"
+                        showMessage("ZERO-TRUST: ${r.reason}")
+                    }
+                    is PlatformDispatchResult.Error -> {
+                        _opsLiveStatus.value = r.message
+                        showMessage(r.message)
+                    }
+                }
+            } finally {
+                _isOpsBusy.value = false
+            }
+        }
+    }
+
+    fun launchOpsPlaybook(
+        playbook: OpsPipelinePlaybook,
+        repoOverride: String,
+        branchOverride: String,
+        commitMsg: String
+    ) {
+        val projectId = _selectedProjectId.value ?: return
+        if (_isOpsBusy.value) return
+        viewModelScope.launch {
+            _isOpsBusy.value = true
+            _opsLiveStatus.value = "Running '${playbook.title}'..."
+            try {
+                if (repoOverride.isNotBlank()) {
+                    repository.linkGithubRepo(projectId, repoOverride.trim(), branchOverride.trim().ifBlank { "main" })
+                }
+                val result = devOpsEngine.launchPlaybook(
+                    accountId = _selectedAccountId.value,
+                    projectId = projectId,
+                    playbook = playbook,
+                    initiatedBy = "OPS_CONSOLE",
+                    repoOverride = repoOverride,
+                    branchOverride = branchOverride,
+                    commitMessage = commitMsg,
+                    workforce = workforce.value,
+                    settings = settings.value
+                )
+                _opsLiveStatus.value = "${result.entity.status}: ${result.entity.summary}"
+                showMessage(result.entity.summary)
+            } finally {
+                _isOpsBusy.value = false
+            }
+        }
+    }
+
+    fun approveOpsRun(runId: Long) {
+        if (_isOpsBusy.value) return
+        viewModelScope.launch {
+            _isOpsBusy.value = true
+            _opsLiveStatus.value = "Executing approved DevOps run #$runId..."
+            try {
+                val res = devOpsEngine.approveAndExecuteRun(runId, workforce.value, settings.value)
+                if (res != null) {
+                    _opsLiveStatus.value = "${res.entity.status}: ${res.entity.summary}"
+                    showMessage(res.entity.summary)
+                }
+            } finally {
+                _isOpsBusy.value = false
+            }
+        }
+    }
+
+    fun rejectOpsRun(runId: Long) {
+        viewModelScope.launch {
+            devOpsEngine.rejectRun(runId)
+            showMessage("Rejected queued DevOps run #$runId")
+        }
+    }
+
+    fun clearOpsRuns() {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            repository.clearOpsRunsForProject(projectId)
+            showMessage("Cleared pipeline run history")
+        }
+    }
+
+    fun generateCiWorkflowFile() {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            val saved = devOpsEngine.generateCiWorkflowForProject(projectId)
+            if (saved != null) {
+                openFileInternal(saved)
+                showMessage("Generated ${saved.relativePath} in workspace")
+            }
+        }
+    }
+
+    fun refreshGitHubDevOpsTelemetry(repoSlug: String) {
+        val clean = repoSlug.trim()
+        if (clean.isBlank()) {
+            showMessage("Enter a GitHub repository (owner/repo) first")
+            return
+        }
+        viewModelScope.launch {
+            _isOpsBusy.value = true
+            val dedicatedGh = _selectedProjectId.value?.let {
+                repository.resolveGitHubAccountForProject(_selectedAccountId.value, it)
+            }
+            _opsLiveStatus.value = "Syncing $clean via ${dedicatedGh?.label ?: "unassigned GitHub account"}..."
+            try {
+                _selectedProjectId.value?.let { pid ->
+                    val currentBranch = projects.value.find { it.id == pid }?.githubBranch?.ifBlank { "main" } ?: "main"
+                    repository.linkGithubRepo(pid, clean, currentBranch)
+                }
+                val s = settings.value
+                var statusSummary = ""
+                when (val b = githubClient.listBranches(s, clean, account = dedicatedGh)) {
+                    is GitHubResult.Success -> { _githubBranches.value = b.data; statusSummary = b.message }
+                    is GitHubResult.BlockedByZeroTrust -> { _opsLiveStatus.value = "ZERO-TRUST: ${b.reason}"; return@launch }
+                    is GitHubResult.Error -> statusSummary = b.message
+                }
+                when (val pr = githubClient.listPullRequests(s, clean, account = dedicatedGh)) {
+                    is GitHubResult.Success -> _githubPullRequests.value = pr.data
+                    else -> {}
+                }
+                when (val wf = githubClient.listWorkflowRuns(s, clean, account = dedicatedGh)) {
+                    is GitHubResult.Success -> _githubWorkflowRuns.value = wf.data
+                    else -> {}
+                }
+                when (val iss = githubClient.listOpenIssues(s, clean, account = dedicatedGh)) {
+                    is GitHubResult.Success -> _githubIssues.value = iss.data
+                    else -> {}
+                }
+                _opsLiveStatus.value = "Synced $clean (${dedicatedGh?.label ?: "default"}) — ${_githubBranches.value.size} branches, ${_githubPullRequests.value.size} PRs, ${_githubWorkflowRuns.value.size} Actions runs, ${_githubIssues.value.size} issues" +
+                    if (statusSummary.contains("HTTP")) " ($statusSummary)" else ""
+            } finally {
+                _isOpsBusy.value = false
+            }
+        }
+    }
+
+    fun dispatchGitHubWorkflow(repoSlug: String, workflowFile: String, branch: String) {
+        viewModelScope.launch {
+            _isOpsBusy.value = true
+            val dedicatedGh = _selectedProjectId.value?.let {
+                repository.resolveGitHubAccountForProject(_selectedAccountId.value, it)
+            }
+            _opsLiveStatus.value = "Dispatching $workflowFile on $repoSlug@$branch via ${dedicatedGh?.label ?: "unassigned"}..."
+            try {
+                when (val r = githubClient.triggerWorkflowDispatch(settings.value, repoSlug, workflowFile, branch, account = dedicatedGh)) {
+                    is GitHubResult.Success -> {
+                        _opsLiveStatus.value = r.message
+                        showMessage(r.message)
+                        refreshGitHubDevOpsTelemetry(repoSlug)
+                    }
+                    is GitHubResult.BlockedByZeroTrust -> {
+                        _opsLiveStatus.value = "ZERO-TRUST: ${r.reason}"
+                        showMessage("ZERO-TRUST: ${r.reason}")
+                    }
+                    is GitHubResult.Error -> {
+                        _opsLiveStatus.value = r.message
+                        showMessage(r.message)
+                    }
+                }
+            } finally {
+                _isOpsBusy.value = false
+            }
+        }
+    }
+
+    fun handoffIssueToOperator(issue: GitHubIssueInfo) {
+        val prompt = "Resolve GitHub Issue #${issue.number}: ${issue.title} (reported by @${issue.author}). Design the fix, update workspace files, and verify zero-trust security."
+        sendOperatorCommand(prompt)
+        showMessage("Dispatched Issue #${issue.number} to Primary Operator")
+    }
+
+    // --- Live Design System ---
+    fun updateDesignCustomization(design: DesignCustomization) {
+        viewModelScope.launch {
+            prefsRepo.updateDesignCustomization(design)
+        }
+    }
+
+    // --- Snapshots & SAF Import/Export ---
     fun commitSnapshot(message: String) {
         val projectId = _selectedProjectId.value ?: return
         viewModelScope.launch {
@@ -464,11 +1113,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching {
                     val resolver = getApplication<Application>().contentResolver
                     var name = "imported_file.txt"
-                    resolver.query(uri, null, null, null, null)?.use { cursor ->
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0 && cursor.moveToFirst()) {
-                            name = cursor.getString(idx) ?: name
-                        }
+                    resolver.query(uri, null, null, null, null)?.use { c ->
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
                     }
                     val safeName = ZeroTrustGuard.sanitizeRelativePath(name) ?: "imported_${System.currentTimeMillis()}.txt"
                     val content = resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -478,10 +1125,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { (safeName, content) ->
                 val saved = repository.saveFile(projectId, safeName, content, actor = "SAF_IMPORT")
                 openFileInternal(saved)
-                showMessage("Imported $safeName into local sandbox")
-            }.onFailure {
-                showMessage("Import failed: ${it.message}")
-            }
+                showMessage("Imported $safeName")
+            }.onFailure { showMessage("Import failed: ${it.message}") }
         }
     }
 
@@ -492,32 +1137,27 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val files = repository.getFilesOnce(projectId)
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
-                    val out = getApplication<Application>().contentResolver.openOutputStream(uri)
-                        ?: error("Cannot open output stream")
+                    val out = getApplication<Application>().contentResolver.openOutputStream(uri) ?: error("Cannot open stream")
                     out.use { sandbox.exportProjectToZip(project.name, files, it) }
                 }
             }
             outcome.onSuccess {
-                repository.logAudit("SANDBOX", "IDE_USER", project.name, "ALLOW", "Exported ${files.size} files as ZIP archive")
+                repository.logAudit("SANDBOX", "IDE_USER", project.name, "ALLOW", "Exported ${files.size} files as ZIP")
                 showMessage("Exported '${project.name}' (${files.size} files) to ZIP")
-            }.onFailure {
-                showMessage("Export failed: ${it.message}")
-            }
+            }.onFailure { showMessage("Export failed: ${it.message}") }
         }
     }
 
-    // --- Embedded Web IDE Server ---
+    // --- Embedded Web App Server ---
     fun toggleWebServer(port: Int, bindLan: Boolean) {
         viewModelScope.launch {
             prefsRepo.updateWebServerConfig(port, bindLan)
             if (webServerState.value.isRunning) {
                 webServer.stop()
-                showMessage("Embedded Web IDE server stopped")
+                showMessage("Web App server stopped")
             } else {
                 webServer.start(port, bindLan)
-                if (webServerState.value.isRunning) {
-                    showMessage("Web IDE live on port $port")
-                }
+                if (webServerState.value.isRunning) showMessage("Web App live on port $port")
             }
         }
     }
@@ -527,14 +1167,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             prefsRepo.updateWebServerConfig(port, bindLan)
             if (webServerState.value.isRunning) {
                 webServer.start(port, bindLan)
-                showMessage("Web IDE rebound to ${if (bindLan) "LAN 0.0.0.0" else "Loopback 127.0.0.1"}:$port")
+                showMessage("Web App rebound to ${if (bindLan) "LAN 0.0.0.0" else "Loopback 127.0.0.1"}:$port")
             }
         }
     }
 
     fun rotateWebToken() {
         webServer.rotateToken()
-        showMessage("256-bit Web IDE session token rotated")
+        showMessage("256-bit Web App token rotated")
     }
 
     fun activateKillSwitch() {
@@ -554,15 +1194,13 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 actor = "IDE_USER",
                 target = "master_air_gap",
                 verdict = "INFO",
-                details = if (enabled) "Master Air-Gap LOCKED ON (Zero Outbound Egress)" else "Local Allowlist Bridge enabled"
+                details = if (enabled) "Master Air-Gap LOCKED ON" else "Zero-Trust Allowlist Bridge enabled"
             )
         }
     }
 
     fun setAllowLanLlm(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.updateAllowLanLlm(enabled)
-        }
+        viewModelScope.launch { prefsRepo.updateAllowLanLlm(enabled) }
     }
 
     fun saveLlmConfig(
@@ -574,14 +1212,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             prefsRepo.updateLlmConfig(provider, endpointUrl, modelName, bearerToken, hostAllowlist)
-            showMessage("Saved sovereign LLM runtime policy")
+            showMessage("Saved local LLM runtime policy")
         }
     }
 
     fun updateEditorPreferences(fontSizeSp: Int, wordWrap: Boolean, autoApply: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.updateEditorPrefs(fontSizeSp, wordWrap, autoApply)
-        }
+        viewModelScope.launch { prefsRepo.updateEditorPrefs(fontSizeSp, wordWrap, autoApply) }
     }
 
     fun discoverLocalModels() {
@@ -590,18 +1226,10 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = llmClient.discoverModels(settings.value)) {
                 is ModelDiscoveryResult.Success -> {
                     _discoveredModels.value = res.models
-                    _discoveryStatus.value = if (res.models.isEmpty()) {
-                        "Connected, but no models reported."
-                    } else {
-                        "Discovered ${res.models.size} local model(s)."
-                    }
+                    _discoveryStatus.value = if (res.models.isEmpty()) "Connected, no models reported." else "Discovered ${res.models.size} local model(s)."
                 }
-                is ModelDiscoveryResult.BlockedByZeroTrust -> {
-                    _discoveryStatus.value = "ZERO-TRUST BLOCK: ${res.reason}"
-                }
-                is ModelDiscoveryResult.Error -> {
-                    _discoveryStatus.value = res.message
-                }
+                is ModelDiscoveryResult.BlockedByZeroTrust -> _discoveryStatus.value = "ZERO-TRUST BLOCK: ${res.reason}"
+                is ModelDiscoveryResult.Error -> _discoveryStatus.value = res.message
             }
         }
     }
@@ -610,6 +1238,158 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.clearAuditLogs()
             showMessage("Cleared local audit ledger")
+        }
+    }
+
+    // --- Direct Local .gguf / .py / Script Upload & Auto-Setup + Heavy AI Controls ---
+    fun uploadLocalRuntimeFiles(uris: List<Uri>) {
+        if (uris.isEmpty() || _isRuntimeBusy.value) return
+        viewModelScope.launch {
+            _isRuntimeBusy.value = true
+            try {
+                val summary = runtimeAssetManager.ingestAndAutoSetupUris(
+                    accountId = _selectedAccountId.value,
+                    projectId = _selectedProjectId.value,
+                    uris = uris,
+                    settings = settings.value
+                )
+                summary.activatedGguf?.let { gguf ->
+                    val slug = gguf.fileName.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9._-]+"), "-")
+                    prefsRepo.updateActiveGgufModel(slug, gguf.localPath)
+                }
+                showMessage(summary.message)
+            } finally {
+                _isRuntimeBusy.value = false
+            }
+        }
+    }
+
+    fun activateRuntimeAsset(asset: LocalRuntimeAssetEntity) {
+        viewModelScope.launch {
+            if (asset.assetType == "GGUF_MODEL") {
+                val activated = repository.activateGgufModel(_selectedAccountId.value, asset.id)
+                if (activated != null) {
+                    val slug = activated.fileName.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9._-]+"), "-")
+                    prefsRepo.updateActiveGgufModel(slug, activated.localPath)
+                    showMessage("Activated local model '${activated.fileName}'")
+                }
+            } else {
+                val next = !asset.isActive
+                repository.toggleRuntimeAssetActive(asset.id, next)
+                showMessage("${if (next) "Activated" else "Paused"} runtime tool '${asset.fileName}'")
+            }
+        }
+    }
+
+    fun deleteRuntimeAsset(assetId: Long) {
+        viewModelScope.launch {
+            repository.deleteRuntimeAsset(assetId)
+            showMessage("Removed local runtime asset")
+        }
+    }
+
+    fun updateHeavyAiControls(
+        masterSystemPrompt: String,
+        temperature: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float,
+        contextWindowTokens: Int,
+        maxOutputTokens: Int,
+        gpuOffloadLayers: Int,
+        cpuThreads: Int,
+        deterministicSeed: Int,
+        fullThinkingEnabled: Boolean,
+        reasoningEffort: ReasoningEffortLevel
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updateHeavyAiControls(
+                masterSystemPrompt = masterSystemPrompt,
+                temperature = temperature,
+                topP = topP,
+                topK = topK,
+                repeatPenalty = repeatPenalty,
+                contextWindowTokens = contextWindowTokens,
+                maxOutputTokens = maxOutputTokens,
+                gpuOffloadLayers = gpuOffloadLayers,
+                cpuThreads = cpuThreads,
+                deterministicSeed = deterministicSeed,
+                fullThinkingEnabled = fullThinkingEnabled,
+                reasoningEffort = reasoningEffort
+            )
+            showMessage("Saved heavy AI controls & master system prompt")
+        }
+    }
+
+    // --- Full AI Thinking Traces & 6-Hour Auto-Export Backup ---
+    fun saveBackupScheduleConfig(
+        autoBackupEnabled: Boolean,
+        intervalHours: Int,
+        emailRecipient: String,
+        emailRelayUrl: String,
+        emailRelayToken: String,
+        allowEmailRelayEgress: Boolean
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updateBackupScheduleConfig(
+                autoBackupEnabled = autoBackupEnabled,
+                intervalHours = intervalHours,
+                emailRecipient = emailRecipient,
+                emailRelayUrl = emailRelayUrl,
+                emailRelayToken = emailRelayToken,
+                allowEmailRelayEgress = allowEmailRelayEgress
+            )
+            TraceBackupExportManager.schedulePeriodicBackup(
+                context = getApplication(),
+                enabled = autoBackupEnabled,
+                intervalHours = intervalHours
+            )
+            showMessage(
+                if (autoBackupEnabled) "Scheduled auto-backup every ${intervalHours}h -> ${emailRecipient.ifBlank { "iconickass@proton.me" }}"
+                else "Paused scheduled trace backups"
+            )
+        }
+    }
+
+    fun bindSamsungBackupFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            runCatching {
+                resolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = runCatching {
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                docId.substringAfter(':', docId).ifBlank { "Samsung Backup Folder" }
+            }.getOrDefault("Samsung Backup Folder")
+            prefsRepo.updateSamsungBackupFolder(treeUri.toString(), label)
+            showMessage("Dedicated Samsung backup folder linked: $label")
+        }
+    }
+
+    fun exportTracesBackupNow(onShareReady: ((Uri) -> Unit)? = null) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                val outcome = traceBackupManager.exportFullTraceBundle("MANUAL_EXPORT", settings.value)
+                _latestBackupShareUri.value = outcome.shareUri
+                showMessage(outcome.summary)
+                if (onShareReady != null && outcome.shareUri != null) {
+                    onShareReady(outcome.shareUri)
+                }
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun clearAiTraces() {
+        viewModelScope.launch {
+            repository.clearAiTraces()
+            showMessage("Cleared local AI thinking trace history")
         }
     }
 

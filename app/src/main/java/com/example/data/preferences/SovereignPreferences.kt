@@ -5,20 +5,26 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.CornerStyleOption
+import com.example.ui.theme.DesignCustomization
+import com.example.ui.theme.PlatformFontOption
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.sovereignDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "aegis_sovereign_prefs"
+    name = "aegis_sovereign_prefs_v2"
 )
 
 enum class LlmProviderType(val displayName: String, val subtitle: String) {
     ON_DEVICE_AUTONOMOUS(
         "On-Device Sovereign Engine",
-        "100% air-gapped local AST & deterministic code synthesis"
+        "100% air-gapped offline Operator synthesis (no cloud telemetry)"
     ),
     OLLAMA_LOCAL(
         "Local Ollama Runtime",
@@ -28,6 +34,13 @@ enum class LlmProviderType(val displayName: String, val subtitle: String) {
         "Local OpenAI-Compatible",
         "llama.cpp server, LM Studio, vLLM, or LocalAI endpoint"
     )
+}
+
+enum class ReasoningEffortLevel(val label: String, val description: String) {
+    LOW("Low", "Fast direct synthesis with concise reasoning trace"),
+    MEDIUM("Medium", "Balanced multi-step reasoning and verification"),
+    HIGH("High", "Deep architectural planning & full verification trace"),
+    MAX_DEEP_TRACE("Max Deep Trace", "Full chain-of-thought, delegation & tool tracing on every call")
 }
 
 data class SovereignSettings(
@@ -42,8 +55,45 @@ data class SovereignSettings(
     val webServerBindLan: Boolean = false,
     val editorFontSizeSp: Int = 13,
     val wordWrap: Boolean = false,
-    val autoApplyAgentPatches: Boolean = false
-)
+    val autoApplyAgentPatches: Boolean = true,
+    val activeAccountId: Long = 1L,
+    val githubToken: String = "",
+    val githubDefaultOwner: String = "",
+    val allowGithubEgress: Boolean = false,
+    val webhookDeployUrl: String = "",
+    val design: DesignCustomization = DesignCustomization(),
+    // Heavy AI Customization & Master System Prompting
+    val masterSystemPrompt: String = DEFAULT_MASTER_SYSTEM_PROMPT,
+    val temperature: Float = 0.25f,
+    val topP: Float = 0.90f,
+    val topK: Int = 40,
+    val repeatPenalty: Float = 1.10f,
+    val contextWindowTokens: Int = 16384,
+    val maxOutputTokens: Int = 4096,
+    val gpuOffloadLayers: Int = 32,
+    val cpuThreads: Int = 6,
+    val deterministicSeed: Int = -1,
+    val fullThinkingEnabled: Boolean = true,
+    val reasoningEffort: ReasoningEffortLevel = ReasoningEffortLevel.MAX_DEEP_TRACE,
+    val activeGgufModelName: String = "",
+    val activeGgufLocalPath: String = "",
+    // Full Tracing & 6-Hour Auto-Export Backup Settings
+    val autoBackupEnabled: Boolean = true,
+    val backupIntervalHours: Int = 6,
+    val backupEmailRecipient: String = "iconickass@proton.me",
+    val backupEmailRelayUrl: String = "",
+    val backupEmailRelayToken: String = "",
+    val allowEmailRelayEgress: Boolean = false,
+    val samsungBackupFolderUri: String = "",
+    val samsungBackupFolderLabel: String = "Documents/AegisBackups (App Vault)"
+) {
+    companion object {
+        const val DEFAULT_MASTER_SYSTEM_PROMPT =
+            "You are the sovereign Primary Operator inside Aegis Enterprise IDE. " +
+                "Write complete, production-ready, zero-trust code in any requested language with zero third-party telemetry or hardcoded secrets. " +
+                "Always emit full behind-the-scenes reasoning inside <think>...</think> blocks before final file patches."
+    }
+}
 
 class SovereignPreferencesRepository(private val context: Context) {
 
@@ -60,12 +110,55 @@ class SovereignPreferencesRepository(private val context: Context) {
         val FONT_SIZE = intPreferencesKey("editor_font_size")
         val WORD_WRAP = booleanPreferencesKey("editor_word_wrap")
         val AUTO_APPLY = booleanPreferencesKey("auto_apply_patches")
+        val ACTIVE_ACCOUNT_ID = longPreferencesKey("active_account_id")
+        val GITHUB_TOKEN = stringPreferencesKey("github_pat_token")
+        val GITHUB_OWNER = stringPreferencesKey("github_default_owner")
+        val ALLOW_GITHUB = booleanPreferencesKey("allow_github_egress")
+        val WEBHOOK_URL = stringPreferencesKey("webhook_deploy_url")
+        val DESIGN_PRIMARY = stringPreferencesKey("design_primary_hex")
+        val DESIGN_SECONDARY = stringPreferencesKey("design_secondary_hex")
+        val DESIGN_CANVAS = stringPreferencesKey("design_canvas_hex")
+        val DESIGN_SURFACE = stringPreferencesKey("design_surface_hex")
+        val DESIGN_ACCENT = stringPreferencesKey("design_accent_hex")
+        val DESIGN_FONT = stringPreferencesKey("design_font_option")
+        val DESIGN_CORNERS = stringPreferencesKey("design_corner_option")
+        // Heavy AI Controls
+        val MASTER_SYS_PROMPT = stringPreferencesKey("ai_master_system_prompt")
+        val TEMPERATURE = floatPreferencesKey("ai_temperature")
+        val TOP_P = floatPreferencesKey("ai_top_p")
+        val TOP_K = intPreferencesKey("ai_top_k")
+        val REPEAT_PENALTY = floatPreferencesKey("ai_repeat_penalty")
+        val CONTEXT_WINDOW = intPreferencesKey("ai_context_window")
+        val MAX_OUTPUT_TOKENS = intPreferencesKey("ai_max_output_tokens")
+        val GPU_LAYERS = intPreferencesKey("ai_gpu_layers")
+        val CPU_THREADS = intPreferencesKey("ai_cpu_threads")
+        val DETERMINISTIC_SEED = intPreferencesKey("ai_deterministic_seed")
+        val FULL_THINKING = booleanPreferencesKey("ai_full_thinking_enabled")
+        val REASONING_EFFORT = stringPreferencesKey("ai_reasoning_effort")
+        val ACTIVE_GGUF_NAME = stringPreferencesKey("ai_active_gguf_name")
+        val ACTIVE_GGUF_PATH = stringPreferencesKey("ai_active_gguf_path")
+        // 6-Hour Trace & Backup Export
+        val AUTO_BACKUP_ENABLED = booleanPreferencesKey("backup_auto_enabled")
+        val BACKUP_INTERVAL_HOURS = intPreferencesKey("backup_interval_hours")
+        val BACKUP_EMAIL = stringPreferencesKey("backup_email_recipient")
+        val BACKUP_RELAY_URL = stringPreferencesKey("backup_email_relay_url")
+        val BACKUP_RELAY_TOKEN = stringPreferencesKey("backup_email_relay_token")
+        val ALLOW_EMAIL_RELAY = booleanPreferencesKey("backup_allow_email_relay")
+        val SAMSUNG_FOLDER_URI = stringPreferencesKey("backup_samsung_folder_uri")
+        val SAMSUNG_FOLDER_LABEL = stringPreferencesKey("backup_samsung_folder_label")
     }
 
     val settingsFlow: Flow<SovereignSettings> = context.sovereignDataStore.data.map { prefs ->
         val providerName = prefs[Keys.LLM_PROVIDER] ?: LlmProviderType.ON_DEVICE_AUTONOMOUS.name
         val provider = LlmProviderType.entries.find { it.name == providerName }
             ?: LlmProviderType.ON_DEVICE_AUTONOMOUS
+
+        val fontOption = PlatformFontOption.entries.find { it.name == prefs[Keys.DESIGN_FONT] }
+            ?: PlatformFontOption.SPACE_GROTESK
+        val cornerStyle = CornerStyleOption.entries.find { it.name == prefs[Keys.DESIGN_CORNERS] }
+            ?: CornerStyleOption.BALANCED
+        val effort = ReasoningEffortLevel.entries.find { it.name == prefs[Keys.REASONING_EFFORT] }
+            ?: ReasoningEffortLevel.MAX_DEEP_TRACE
 
         SovereignSettings(
             airGapEnforced = prefs[Keys.AIR_GAP] ?: true,
@@ -79,9 +172,47 @@ class SovereignPreferencesRepository(private val context: Context) {
             webServerBindLan = prefs[Keys.WEB_BIND_LAN] ?: false,
             editorFontSizeSp = (prefs[Keys.FONT_SIZE] ?: 13).coerceIn(10, 22),
             wordWrap = prefs[Keys.WORD_WRAP] ?: false,
-            autoApplyAgentPatches = prefs[Keys.AUTO_APPLY] ?: false
+            autoApplyAgentPatches = prefs[Keys.AUTO_APPLY] ?: true,
+            activeAccountId = prefs[Keys.ACTIVE_ACCOUNT_ID] ?: 1L,
+            githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
+            githubDefaultOwner = prefs[Keys.GITHUB_OWNER] ?: "",
+            allowGithubEgress = prefs[Keys.ALLOW_GITHUB] ?: false,
+            webhookDeployUrl = prefs[Keys.WEBHOOK_URL] ?: "",
+            design = DesignCustomization(
+                primaryHex = prefs[Keys.DESIGN_PRIMARY] ?: "#10E89A",
+                secondaryHex = prefs[Keys.DESIGN_SECONDARY] ?: "#38BDF8",
+                canvasHex = prefs[Keys.DESIGN_CANVAS] ?: "#07090D",
+                surfaceHex = prefs[Keys.DESIGN_SURFACE] ?: "#121924",
+                accentHex = prefs[Keys.DESIGN_ACCENT] ?: "#F59E0B",
+                fontOption = fontOption,
+                cornerStyle = cornerStyle
+            ),
+            masterSystemPrompt = prefs[Keys.MASTER_SYS_PROMPT] ?: SovereignSettings.DEFAULT_MASTER_SYSTEM_PROMPT,
+            temperature = (prefs[Keys.TEMPERATURE] ?: 0.25f).coerceIn(0f, 2f),
+            topP = (prefs[Keys.TOP_P] ?: 0.90f).coerceIn(0.05f, 1f),
+            topK = (prefs[Keys.TOP_K] ?: 40).coerceIn(1, 100),
+            repeatPenalty = (prefs[Keys.REPEAT_PENALTY] ?: 1.10f).coerceIn(1.0f, 1.5f),
+            contextWindowTokens = (prefs[Keys.CONTEXT_WINDOW] ?: 16384).coerceIn(2048, 131072),
+            maxOutputTokens = (prefs[Keys.MAX_OUTPUT_TOKENS] ?: 4096).coerceIn(256, 32768),
+            gpuOffloadLayers = (prefs[Keys.GPU_LAYERS] ?: 32).coerceIn(0, 99),
+            cpuThreads = (prefs[Keys.CPU_THREADS] ?: 6).coerceIn(1, 16),
+            deterministicSeed = prefs[Keys.DETERMINISTIC_SEED] ?: -1,
+            fullThinkingEnabled = prefs[Keys.FULL_THINKING] ?: true,
+            reasoningEffort = effort,
+            activeGgufModelName = prefs[Keys.ACTIVE_GGUF_NAME] ?: "",
+            activeGgufLocalPath = prefs[Keys.ACTIVE_GGUF_PATH] ?: "",
+            autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: true,
+            backupIntervalHours = (prefs[Keys.BACKUP_INTERVAL_HOURS] ?: 6).coerceIn(1, 24),
+            backupEmailRecipient = prefs[Keys.BACKUP_EMAIL]?.ifBlank { "iconickass@proton.me" } ?: "iconickass@proton.me",
+            backupEmailRelayUrl = prefs[Keys.BACKUP_RELAY_URL] ?: "",
+            backupEmailRelayToken = prefs[Keys.BACKUP_RELAY_TOKEN] ?: "",
+            allowEmailRelayEgress = prefs[Keys.ALLOW_EMAIL_RELAY] ?: false,
+            samsungBackupFolderUri = prefs[Keys.SAMSUNG_FOLDER_URI] ?: "",
+            samsungBackupFolderLabel = prefs[Keys.SAMSUNG_FOLDER_LABEL] ?: "Documents/AegisBackups (App Vault)"
         )
     }
+
+    suspend fun getSettingsOnce(): SovereignSettings = settingsFlow.first()
 
     suspend fun updateAirGap(enabled: Boolean) {
         context.sovereignDataStore.edit { it[Keys.AIR_GAP] = enabled }
@@ -107,6 +238,71 @@ class SovereignPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateHeavyAiControls(
+        masterSystemPrompt: String,
+        temperature: Float,
+        topP: Float,
+        topK: Int,
+        repeatPenalty: Float,
+        contextWindowTokens: Int,
+        maxOutputTokens: Int,
+        gpuOffloadLayers: Int,
+        cpuThreads: Int,
+        deterministicSeed: Int,
+        fullThinkingEnabled: Boolean,
+        reasoningEffort: ReasoningEffortLevel
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.MASTER_SYS_PROMPT] = masterSystemPrompt.trim().ifBlank { SovereignSettings.DEFAULT_MASTER_SYSTEM_PROMPT }
+            it[Keys.TEMPERATURE] = temperature.coerceIn(0f, 2f)
+            it[Keys.TOP_P] = topP.coerceIn(0.05f, 1f)
+            it[Keys.TOP_K] = topK.coerceIn(1, 100)
+            it[Keys.REPEAT_PENALTY] = repeatPenalty.coerceIn(1.0f, 1.5f)
+            it[Keys.CONTEXT_WINDOW] = contextWindowTokens.coerceIn(2048, 131072)
+            it[Keys.MAX_OUTPUT_TOKENS] = maxOutputTokens.coerceIn(256, 32768)
+            it[Keys.GPU_LAYERS] = gpuOffloadLayers.coerceIn(0, 99)
+            it[Keys.CPU_THREADS] = cpuThreads.coerceIn(1, 16)
+            it[Keys.DETERMINISTIC_SEED] = deterministicSeed
+            it[Keys.FULL_THINKING] = fullThinkingEnabled
+            it[Keys.REASONING_EFFORT] = reasoningEffort.name
+        }
+    }
+
+    suspend fun updateActiveGgufModel(modelName: String, localPath: String) {
+        context.sovereignDataStore.edit {
+            it[Keys.ACTIVE_GGUF_NAME] = modelName.trim()
+            it[Keys.ACTIVE_GGUF_PATH] = localPath.trim()
+            if (modelName.isNotBlank()) {
+                it[Keys.LLM_MODEL] = modelName.trim()
+            }
+        }
+    }
+
+    suspend fun updateBackupScheduleConfig(
+        autoBackupEnabled: Boolean,
+        intervalHours: Int,
+        emailRecipient: String,
+        emailRelayUrl: String,
+        emailRelayToken: String,
+        allowEmailRelayEgress: Boolean
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.AUTO_BACKUP_ENABLED] = autoBackupEnabled
+            it[Keys.BACKUP_INTERVAL_HOURS] = intervalHours.coerceIn(1, 24)
+            it[Keys.BACKUP_EMAIL] = emailRecipient.trim().ifBlank { "iconickass@proton.me" }
+            it[Keys.BACKUP_RELAY_URL] = emailRelayUrl.trim()
+            it[Keys.BACKUP_RELAY_TOKEN] = emailRelayToken.trim()
+            it[Keys.ALLOW_EMAIL_RELAY] = allowEmailRelayEgress
+        }
+    }
+
+    suspend fun updateSamsungBackupFolder(uriString: String, displayLabel: String) {
+        context.sovereignDataStore.edit {
+            it[Keys.SAMSUNG_FOLDER_URI] = uriString.trim()
+            it[Keys.SAMSUNG_FOLDER_LABEL] = displayLabel.trim().ifBlank { "Dedicated Samsung Folder" }
+        }
+    }
+
     suspend fun updateWebServerConfig(port: Int, bindLan: Boolean) {
         context.sovereignDataStore.edit {
             it[Keys.WEB_PORT] = port.coerceIn(1024, 65535)
@@ -119,6 +315,34 @@ class SovereignPreferencesRepository(private val context: Context) {
             it[Keys.FONT_SIZE] = fontSizeSp.coerceIn(10, 22)
             it[Keys.WORD_WRAP] = wordWrap
             it[Keys.AUTO_APPLY] = autoApply
+        }
+    }
+
+    suspend fun updateActiveAccount(accountId: Long) {
+        context.sovereignDataStore.edit { it[Keys.ACTIVE_ACCOUNT_ID] = accountId }
+    }
+
+    suspend fun updateGithubConfig(token: String, defaultOwner: String, allowEgress: Boolean) {
+        context.sovereignDataStore.edit {
+            it[Keys.GITHUB_TOKEN] = token.trim()
+            it[Keys.GITHUB_OWNER] = defaultOwner.trim()
+            it[Keys.ALLOW_GITHUB] = allowEgress
+        }
+    }
+
+    suspend fun updateWebhookDeployUrl(url: String) {
+        context.sovereignDataStore.edit { it[Keys.WEBHOOK_URL] = url.trim() }
+    }
+
+    suspend fun updateDesignCustomization(design: DesignCustomization) {
+        context.sovereignDataStore.edit {
+            it[Keys.DESIGN_PRIMARY] = design.primaryHex
+            it[Keys.DESIGN_SECONDARY] = design.secondaryHex
+            it[Keys.DESIGN_CANVAS] = design.canvasHex
+            it[Keys.DESIGN_SURFACE] = design.surfaceHex
+            it[Keys.DESIGN_ACCENT] = design.accentHex
+            it[Keys.DESIGN_FONT] = design.fontOption.name
+            it[Keys.DESIGN_CORNERS] = design.cornerStyle.name
         }
     }
 }

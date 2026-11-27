@@ -8,12 +8,66 @@ import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
+interface EnterpriseAccountDao {
+    @Query("SELECT * FROM enterprise_accounts ORDER BY createdAt ASC")
+    fun observeAccounts(): Flow<List<EnterpriseAccountEntity>>
+
+    @Query("SELECT * FROM enterprise_accounts ORDER BY createdAt ASC")
+    suspend fun getAllAccountsOnce(): List<EnterpriseAccountEntity>
+
+    @Query("SELECT * FROM enterprise_accounts WHERE id = :accountId LIMIT 1")
+    suspend fun getAccountById(accountId: Long): EnterpriseAccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAccount(account: EnterpriseAccountEntity): Long
+
+    @Query("DELETE FROM enterprise_accounts WHERE id = :accountId")
+    suspend fun deleteAccountById(accountId: Long)
+}
+
+@Dao
+interface WorkforceAgentDao {
+    @Query("SELECT * FROM workforce_agents WHERE accountId = :accountId ORDER BY createdAt ASC")
+    fun observeWorkforce(accountId: Long): Flow<List<WorkforceAgentEntity>>
+
+    @Query("SELECT * FROM workforce_agents WHERE accountId = :accountId ORDER BY createdAt ASC")
+    suspend fun getWorkforceOnce(accountId: Long): List<WorkforceAgentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAgent(agent: WorkforceAgentEntity): Long
+
+    @Query("DELETE FROM workforce_agents WHERE id = :agentId")
+    suspend fun deleteAgentById(agentId: Long)
+}
+
+@Dao
+interface OperatorChatDao {
+    @Query("SELECT * FROM operator_chat_messages WHERE projectId = :projectId ORDER BY createdAt ASC, id ASC")
+    fun observeChatForProject(projectId: Long): Flow<List<OperatorChatMessageEntity>>
+
+    @Query("SELECT * FROM operator_chat_messages WHERE projectId = :projectId ORDER BY createdAt ASC, id ASC")
+    suspend fun getChatForProjectOnce(projectId: Long): List<OperatorChatMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessage(message: OperatorChatMessageEntity): Long
+
+    @Query("UPDATE operator_chat_messages SET patchStatus = :status WHERE id = :messageId")
+    suspend fun updatePatchStatus(messageId: Long, status: String)
+}
+
+@Dao
 interface WorkspaceProjectDao {
     @Query("SELECT * FROM workspace_projects ORDER BY updatedAt DESC")
     fun observeAllProjects(): Flow<List<WorkspaceProjectEntity>>
 
+    @Query("SELECT * FROM workspace_projects WHERE accountId = :accountId ORDER BY updatedAt DESC")
+    fun observeProjectsForAccount(accountId: Long): Flow<List<WorkspaceProjectEntity>>
+
     @Query("SELECT * FROM workspace_projects ORDER BY updatedAt DESC")
     suspend fun getAllProjectsOnce(): List<WorkspaceProjectEntity>
+
+    @Query("SELECT * FROM workspace_projects WHERE accountId = :accountId ORDER BY updatedAt DESC")
+    suspend fun getProjectsForAccountOnce(accountId: Long): List<WorkspaceProjectEntity>
 
     @Query("SELECT * FROM workspace_projects WHERE id = :projectId LIMIT 1")
     suspend fun getProjectById(projectId: Long): WorkspaceProjectEntity?
@@ -23,6 +77,12 @@ interface WorkspaceProjectDao {
 
     @Query("UPDATE workspace_projects SET updatedAt = :timestamp WHERE id = :projectId")
     suspend fun touchProject(projectId: Long, timestamp: Long = System.currentTimeMillis())
+
+    @Query("UPDATE workspace_projects SET githubRepo = :repo, githubBranch = :branch, updatedAt = :timestamp WHERE id = :projectId")
+    suspend fun updateGithubLink(projectId: Long, repo: String, branch: String, timestamp: Long = System.currentTimeMillis())
+
+    @Query("UPDATE workspace_projects SET assignedGithubAccountId = :githubAccountId, updatedAt = :timestamp WHERE id = :projectId")
+    suspend fun updateAssignedGithubAccount(projectId: Long, githubAccountId: Long?, timestamp: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM workspace_projects WHERE id = :projectId")
     suspend fun deleteProjectById(projectId: Long)
@@ -39,17 +99,11 @@ interface WorkspaceFileDao {
     @Query("SELECT * FROM workspace_files WHERE projectId = :projectId AND relativePath = :relativePath LIMIT 1")
     suspend fun getFileByPath(projectId: Long, relativePath: String): WorkspaceFileEntity?
 
-    @Query("SELECT * FROM workspace_files WHERE id = :fileId LIMIT 1")
-    suspend fun getFileById(fileId: Long): WorkspaceFileEntity?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFile(file: WorkspaceFileEntity): Long
 
     @Update
     suspend fun updateFile(file: WorkspaceFileEntity)
-
-    @Query("DELETE FROM workspace_files WHERE id = :fileId")
-    suspend fun deleteFileById(fileId: Long)
 
     @Query("DELETE FROM workspace_files WHERE projectId = :projectId AND relativePath = :relativePath")
     suspend fun deleteFileByPath(projectId: Long, relativePath: String)
@@ -96,3 +150,140 @@ interface SecurityAuditDao {
     @Query("DELETE FROM security_audit_logs")
     suspend fun clearLogs()
 }
+
+@Dao
+interface AiOpsPolicyDao {
+    @Query("SELECT * FROM ai_ops_policies WHERE accountId = :accountId LIMIT 1")
+    fun observePolicy(accountId: Long): Flow<AiOpsPolicyEntity?>
+
+    @Query("SELECT * FROM ai_ops_policies WHERE accountId = :accountId LIMIT 1")
+    suspend fun getPolicyOnce(accountId: Long): AiOpsPolicyEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPolicy(policy: AiOpsPolicyEntity): Long
+}
+
+@Dao
+interface ConnectedPlatformDao {
+    @Query("SELECT * FROM connected_platforms WHERE accountId = :accountId ORDER BY createdAt ASC")
+    fun observePlatforms(accountId: Long): Flow<List<ConnectedPlatformEntity>>
+
+    @Query("SELECT * FROM connected_platforms WHERE accountId = :accountId ORDER BY createdAt ASC")
+    suspend fun getPlatformsOnce(accountId: Long): List<ConnectedPlatformEntity>
+
+    @Query("SELECT * FROM connected_platforms WHERE id = :platformId LIMIT 1")
+    suspend fun getPlatformById(platformId: Long): ConnectedPlatformEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlatform(platform: ConnectedPlatformEntity): Long
+
+    @Query("UPDATE connected_platforms SET lastStatus = :status, lastStatusMessage = :message, lastCheckedAt = :timestamp WHERE id = :platformId")
+    suspend fun updatePlatformStatus(platformId: Long, status: String, message: String, timestamp: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM connected_platforms WHERE id = :platformId")
+    suspend fun deletePlatformById(platformId: Long)
+}
+
+@Dao
+interface GitHubAccountDao {
+    @Query("SELECT * FROM github_accounts WHERE enterpriseAccountId = :enterpriseAccountId ORDER BY createdAt ASC")
+    fun observeGitHubAccounts(enterpriseAccountId: Long): Flow<List<GitHubAccountEntity>>
+
+    @Query("SELECT * FROM github_accounts WHERE enterpriseAccountId = :enterpriseAccountId ORDER BY createdAt ASC")
+    suspend fun getGitHubAccountsOnce(enterpriseAccountId: Long): List<GitHubAccountEntity>
+
+    @Query("SELECT * FROM github_accounts WHERE id = :githubAccountId LIMIT 1")
+    suspend fun getGitHubAccountById(githubAccountId: Long): GitHubAccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGitHubAccount(account: GitHubAccountEntity): Long
+
+    @Query("UPDATE github_accounts SET verifiedLogin = :login, lastStatus = :status, lastStatusMessage = :message WHERE id = :githubAccountId")
+    suspend fun updateVerificationStatus(githubAccountId: Long, login: String, status: String, message: String)
+
+    @Query("DELETE FROM github_accounts WHERE id = :githubAccountId")
+    suspend fun deleteGitHubAccountById(githubAccountId: Long)
+}
+
+@Dao
+interface AutonomousOpsRunDao {
+    @Query("SELECT * FROM autonomous_ops_runs WHERE projectId = :projectId ORDER BY createdAt DESC LIMIT 40")
+    fun observeRunsForProject(projectId: Long): Flow<List<AutonomousOpsRunEntity>>
+
+    @Query("SELECT * FROM autonomous_ops_runs WHERE accountId = :accountId ORDER BY createdAt DESC LIMIT 50")
+    fun observeRunsForAccount(accountId: Long): Flow<List<AutonomousOpsRunEntity>>
+
+    @Query("SELECT * FROM autonomous_ops_runs WHERE accountId = :accountId ORDER BY createdAt DESC LIMIT 50")
+    suspend fun getRunsForAccountOnce(accountId: Long): List<AutonomousOpsRunEntity>
+
+    @Query("SELECT * FROM autonomous_ops_runs WHERE id = :runId LIMIT 1")
+    suspend fun getRunById(runId: Long): AutonomousOpsRunEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRun(run: AutonomousOpsRunEntity): Long
+
+    @Query("UPDATE autonomous_ops_runs SET status = :status, summary = :summary, stagesJson = :stagesJson, completedAt = :completedAt WHERE id = :runId")
+    suspend fun updateRunProgress(runId: Long, status: String, summary: String, stagesJson: String, completedAt: Long)
+
+    @Query("DELETE FROM autonomous_ops_runs WHERE projectId = :projectId")
+    suspend fun clearRunsForProject(projectId: Long)
+}
+
+@Dao
+interface LocalRuntimeAssetDao {
+    @Query("SELECT * FROM local_runtime_assets WHERE accountId = :accountId ORDER BY createdAt DESC")
+    fun observeAssets(accountId: Long): Flow<List<LocalRuntimeAssetEntity>>
+
+    @Query("SELECT * FROM local_runtime_assets WHERE accountId = :accountId ORDER BY createdAt DESC")
+    suspend fun getAssetsOnce(accountId: Long): List<LocalRuntimeAssetEntity>
+
+    @Query("SELECT * FROM local_runtime_assets WHERE id = :assetId LIMIT 1")
+    suspend fun getAssetById(assetId: Long): LocalRuntimeAssetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAsset(asset: LocalRuntimeAssetEntity): Long
+
+    @Query("UPDATE local_runtime_assets SET isActive = 0 WHERE accountId = :accountId AND assetType = 'GGUF_MODEL'")
+    suspend fun deactivateAllGgufModels(accountId: Long)
+
+    @Query("UPDATE local_runtime_assets SET isActive = :active WHERE id = :assetId")
+    suspend fun setAssetActive(assetId: Long, active: Boolean)
+
+    @Query("DELETE FROM local_runtime_assets WHERE id = :assetId")
+    suspend fun deleteAssetById(assetId: Long)
+}
+
+@Dao
+interface AiTraceEventDao {
+    @Query("SELECT * FROM ai_trace_events ORDER BY createdAt DESC LIMIT 250")
+    fun observeAllTraces(): Flow<List<AiTraceEventEntity>>
+
+    @Query("SELECT * FROM ai_trace_events WHERE accountId = :accountId ORDER BY createdAt DESC LIMIT 250")
+    fun observeTracesForAccount(accountId: Long): Flow<List<AiTraceEventEntity>>
+
+    @Query("SELECT * FROM ai_trace_events ORDER BY createdAt DESC LIMIT 500")
+    suspend fun getRecentTracesOnce(): List<AiTraceEventEntity>
+
+    @Query("SELECT * FROM ai_trace_events WHERE accountId = :accountId ORDER BY createdAt DESC LIMIT 250")
+    suspend fun getTracesForAccountOnce(accountId: Long): List<AiTraceEventEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTrace(trace: AiTraceEventEntity): Long
+
+    @Query("DELETE FROM ai_trace_events")
+    suspend fun clearAllTraces()
+}
+
+@Dao
+interface BackupExportRecordDao {
+    @Query("SELECT * FROM backup_export_records ORDER BY createdAt DESC LIMIT 50")
+    fun observeBackupRecords(): Flow<List<BackupExportRecordEntity>>
+
+    @Query("SELECT * FROM backup_export_records ORDER BY createdAt DESC LIMIT 50")
+    suspend fun getBackupRecordsOnce(): List<BackupExportRecordEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRecord(record: BackupExportRecordEntity): Long
+}
+
+

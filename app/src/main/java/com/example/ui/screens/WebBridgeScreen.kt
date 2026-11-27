@@ -113,7 +113,7 @@ fun WebBridgeScreen(
                         .clip(MaterialTheme.shapes.large)
                         .border(
                             1.dp,
-                            if (webState.isRunning) SovereignEmerald.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline,
+                            if (webState.isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline,
                             MaterialTheme.shapes.large
                         )
                 ) {
@@ -123,15 +123,16 @@ fun WebBridgeScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.matchParentSize()
                     )
+                    val canvasBg = MaterialTheme.colorScheme.background
                     Box(
                         modifier = Modifier
                             .matchParentSize()
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
-                                        ObsidianCanvas.copy(alpha = 0.94f),
-                                        ObsidianCanvas.copy(alpha = 0.72f),
-                                        ObsidianCanvas.copy(alpha = 0.55f)
+                                        canvasBg.copy(alpha = 0.94f),
+                                        canvasBg.copy(alpha = 0.72f),
+                                        canvasBg.copy(alpha = 0.55f)
                                     )
                                 )
                             )
@@ -146,8 +147,8 @@ fun WebBridgeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             StatusBeaconPill(
-                                label = if (webState.isRunning) "WEB IDE LIVE" else "WEB IDE OFFLINE",
-                                accentColor = if (webState.isRunning) SovereignEmerald else AmberSignal
+                                label = if (webState.isRunning) "WEB APP LIVE" else "WEB APP OFFLINE",
+                                accentColor = if (webState.isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
                             )
                             Text(
                                 text = "REQ ${webState.totalRequests} · BLOCKED ${webState.blockedRequests}",
@@ -157,12 +158,12 @@ fun WebBridgeScreen(
                         }
 
                         Text(
-                            text = "Local Browser Web IDE Server",
+                            text = "Enterprise Web App & Browser IDE",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Host an air-gapped, zero-CDN browser IDE straight from your Samsung phone. Open it in Samsung Internet, DeX, or a trusted Wi-Fi laptop browser.",
+                            text = "Full Operator Chat, browser file upload, live v0 preview, VS Code editor, and GitHub push served locally from your Samsung phone with your custom theme synced.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -213,7 +214,7 @@ fun WebBridgeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Router, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Router, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
                         Text("Web URL Access Endpoints", style = MaterialTheme.typography.titleMedium)
                     }
                     Spacer(Modifier.height(10.dp))
@@ -272,19 +273,19 @@ fun WebBridgeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Key, contentDescription = null, tint = SovereignEmerald, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                             Text("256-Bit Ephemeral Session Token", style = MaterialTheme.typography.titleMedium)
                         }
                         IconButton(
                             onClick = onRotateToken,
                             modifier = Modifier.testTag("rotate_token_button")
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.action_rotate_token), tint = SovereignEmerald)
+                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.action_rotate_token), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
 
                     Text(
-                        "Required on every Web IDE API request via constant-time Bearer authentication. Never stored in browser localStorage.",
+                        "Required on every Web App API request via constant-time Bearer authentication. Never stored in browser localStorage.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -304,7 +305,7 @@ fun WebBridgeScreen(
                             text = if (revealToken) webState.sessionToken else "${webState.sessionToken.take(10)}••••••••••••••••••••••••••••",
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 12.sp,
-                            color = SovereignEmerald,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { revealToken = !revealToken }) {
@@ -317,14 +318,14 @@ fun WebBridgeScreen(
                         IconButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(webState.sessionToken))
-                                onNotify("Copied 256-bit Web IDE token")
+                                onNotify("Copied 256-bit Web App token")
                             },
                             modifier = Modifier.testTag("copy_token_button")
                         ) {
                             Icon(
                                 Icons.Default.ContentCopy,
                                 contentDescription = stringResource(R.string.cd_copy_token),
-                                tint = ElectricCyan
+                                tint = MaterialTheme.colorScheme.secondary
                             )
                         }
                     }
@@ -469,7 +470,7 @@ private fun EndpointRow(
                 text = url,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 13.sp,
-                color = if (enabled) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (enabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = onCopy, enabled = enabled) {
@@ -483,7 +484,7 @@ private fun EndpointRow(
                 Icon(
                     Icons.AutoMirrored.Filled.OpenInNew,
                     contentDescription = "Open in browser",
-                    tint = if (enabled) SovereignEmerald else Color.Gray
+                    tint = if (enabled) MaterialTheme.colorScheme.primary else Color.Gray
                 )
             }
         }

@@ -59,7 +59,8 @@ class ExampleUnitTest {
         val token = ZeroTrustGuard.generateSessionToken()
         assertEquals(64, token.length)
         assertTrue(ZeroTrustGuard.verifyTokenConstantTime(token, token))
-        assertFalse(ZeroTrustGuard.verifyTokenConstantTime(token.dropLast(1) + "0", token))
+        val flippedLast = if (token.endsWith("0")) "1" else "0"
+        assertFalse(ZeroTrustGuard.verifyTokenConstantTime(token.dropLast(1) + flippedLast, token))
         assertFalse(ZeroTrustGuard.verifyTokenConstantTime(null, token))
     }
 
