@@ -77,6 +77,9 @@ data class SovereignSettings(
     val reasoningEffort: ReasoningEffortLevel = ReasoningEffortLevel.MAX_DEEP_TRACE,
     val activeGgufModelName: String = "",
     val activeGgufLocalPath: String = "",
+    val ggufFolderUri: String = "",
+    val ggufFolderLabel: String = "App Vault (aegis_runtime/models)",
+    val ggufAutoSwitchDuringAgent: Boolean = false,
     // Full Tracing & 6-Hour Auto-Export Backup Settings
     val autoBackupEnabled: Boolean = true,
     val backupIntervalHours: Int = 6,
@@ -144,6 +147,9 @@ class SovereignPreferencesRepository(private val context: Context) {
         val REASONING_EFFORT = stringPreferencesKey("ai_reasoning_effort")
         val ACTIVE_GGUF_NAME = stringPreferencesKey("ai_active_gguf_name")
         val ACTIVE_GGUF_PATH = stringPreferencesKey("ai_active_gguf_path")
+        val GGUF_FOLDER_URI = stringPreferencesKey("ai_gguf_folder_uri")
+        val GGUF_FOLDER_LABEL = stringPreferencesKey("ai_gguf_folder_label")
+        val GGUF_AUTO_SWITCH = booleanPreferencesKey("ai_gguf_auto_switch")
         // 6-Hour Trace & Backup Export
         val AUTO_BACKUP_ENABLED = booleanPreferencesKey("backup_auto_enabled")
         val BACKUP_INTERVAL_HOURS = intPreferencesKey("backup_interval_hours")
@@ -215,6 +221,9 @@ class SovereignPreferencesRepository(private val context: Context) {
             reasoningEffort = effort,
             activeGgufModelName = prefs[Keys.ACTIVE_GGUF_NAME] ?: "",
             activeGgufLocalPath = prefs[Keys.ACTIVE_GGUF_PATH] ?: "",
+            ggufFolderUri = prefs[Keys.GGUF_FOLDER_URI] ?: "",
+            ggufFolderLabel = prefs[Keys.GGUF_FOLDER_LABEL]?.ifBlank { "App Vault (aegis_runtime/models)" } ?: "App Vault (aegis_runtime/models)",
+            ggufAutoSwitchDuringAgent = prefs[Keys.GGUF_AUTO_SWITCH] ?: false,
             autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: true,
             backupIntervalHours = (prefs[Keys.BACKUP_INTERVAL_HOURS] ?: 6).coerceIn(1, 24),
             backupEmailRecipient = prefs[Keys.BACKUP_EMAIL]?.ifBlank { "iconickass@proton.me" } ?: "iconickass@proton.me",
@@ -295,6 +304,19 @@ class SovereignPreferencesRepository(private val context: Context) {
             if (modelName.isNotBlank()) {
                 it[Keys.LLM_MODEL] = modelName.trim()
             }
+        }
+    }
+
+    suspend fun updateGgufFolder(uriString: String, displayLabel: String) {
+        context.sovereignDataStore.edit {
+            it[Keys.GGUF_FOLDER_URI] = uriString.trim()
+            it[Keys.GGUF_FOLDER_LABEL] = displayLabel.trim().ifBlank { "App Vault (aegis_runtime/models)" }
+        }
+    }
+
+    suspend fun updateGgufAutoSwitch(enabled: Boolean) {
+        context.sovereignDataStore.edit {
+            it[Keys.GGUF_AUTO_SWITCH] = enabled
         }
     }
 

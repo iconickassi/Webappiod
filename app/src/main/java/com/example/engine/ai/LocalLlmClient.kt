@@ -31,6 +31,11 @@ sealed class ModelDiscoveryResult {
     data class Error(val message: String) : ModelDiscoveryResult()
 }
 
+data class RuntimeBridgeSyncResult(
+    val ok: Boolean,
+    val message: String
+)
+
 /**
  * Sovereign HTTP client for local self-hosted LLM runtimes (Ollama, llama.cpp, LM Studio, LocalAI).
  * Propagates all heavy AI inference parameters, extracts <think> / reasoning_content traces,
@@ -116,7 +121,9 @@ class LocalLlmClient(
     suspend fun chatCompletion(
         settings: SovereignSettings,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        modelOverride: String? = null,
+        ggufLocationRef: String? = null
     ): LlmCallResult = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         val baseUrl = settings.llmEndpointUrl.trimEnd('/')
@@ -139,7 +146,8 @@ class LocalLlmClient(
             return@withContext LlmCallResult.BlockedByZeroTrust(validation.reason)
         }
 
-        val effectiveModel = settings.activeGgufModelName.ifBlank { settings.llmModelName.ifBlank { "qwen2.5-coder:7b" } }
+        val effectiveModel = modelOverride?.takeIf { it.isNotBlank() }
+            ?: settings.activeGgufModelName.ifBlank { settings.llmModelName.ifBlank { "qwen2.5-coder:7b" } }
         repository.logAudit("EGRESS_ALLOW", "AGENT_LLM", endpoint, "ALLOW", "Model: $effectiveModel")
 
         val messages = JSONArray().apply {
@@ -180,6 +188,9 @@ class LocalLlmClient(
                 .post(payload.toString().toRequestBody(jsonMediaType))
             if (settings.llmBearerToken.isNotBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer ${settings.llmBearerToken}")
+            }
+            if (!ggufLocationRef.isNullOrBlank()) {
+                reqBuilder.addHeader("X-Aegis-GGUF-Model", effectiveModel)
             }
 
             client.newCall(reqBuilder.build()).execute().use { response ->
@@ -227,6 +238,106 @@ class LocalLlmClient(
         } catch (e: Exception) {
             LlmCallResult.Error(
                 "Local LLM server unreachable at $endpoint (${e.message ?: "connection failed"})."
+            )
+        }
+    }
+
+    /**
+     * Synchronizes a newly selected validated .gguf model with the configured local LLM runtime
+     * (warm-loading on Ollama or verifying availability on OpenAI-compatible servers) under ZeroTrustGuard.
+     */
+    suspend fun syncSwitchedModelWithRuntime(
+        settings: SovereignSettings,
+        model: DetectedGgufModel
+    ): RuntimeBridgeSyncResult = withContext(Dispatchers.IO) {
+        if (settings.airGapEnforced || settings.llmProvider == LlmProviderType.ON_DEVICE_AUTONOMOUS) {
+            return@withContext RuntimeBridgeSyncResult(
+                ok = true,
+                message = "Switched active GGUF bridge profile to '${model.modelSlug}' (${model.quantizationTag}, air-gapped/on-device)."
+            )
+        }
+
+        val baseUrl = settings.llmEndpointUrl.trimEnd('/')
+        when (settings.llmProvider) {
+            LlmProviderType.OLLAMA_LOCAL -> {
+                val endpoint = "$baseUrl/api/generate"
+                val validation = ZeroTrustGuard.validateEgressUrl(
+                    rawUrl = endpoint,
+                    airGapEnforced = settings.airGapEnforced,
+                    allowLanLlm = settings.allowLanLlm,
+                    hostAllowlistCsv = settings.hostAllowlist
+                )
+                if (!validation.allowed) {
+                    repository.logAudit("EGRESS_BLOCK", "MODEL_BRIDGE", endpoint, "DENY", validation.reason)
+                    return@withContext RuntimeBridgeSyncResult(
+                        ok = true,
+                        message = "Active model set to '${model.modelSlug}' locally (Zero-Trust blocked runtime pre-warm)."
+                    )
+                }
+                val payload = JSONObject().apply {
+                    put("model", model.modelSlug)
+                    put("prompt", "")
+                    put("stream", false)
+                    put("keep_alive", "10m")
+                }
+                try {
+                    val reqBuilder = Request.Builder()
+                        .url(endpoint)
+                        .post(payload.toString().toRequestBody(jsonMediaType))
+                    if (settings.llmBearerToken.isNotBlank()) {
+                        reqBuilder.addHeader("Authorization", "Bearer ${settings.llmBearerToken}")
+                    }
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            RuntimeBridgeSyncResult(
+                                ok = true,
+                                message = "Switched & warm-loaded '${model.modelSlug}' on Ollama ($baseUrl)."
+                            )
+                        } else {
+                            RuntimeBridgeSyncResult(
+                                ok = true,
+                                message = "Switched active GGUF to '${model.modelSlug}'. Run 'ollama create ${model.modelSlug} -f Modelfile' if Ollama HTTP ${resp.code} reports model not imported yet."
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    RuntimeBridgeSyncResult(
+                        ok = true,
+                        message = "Switched active GGUF to '${model.modelSlug}' (local Ollama server currently offline; will use on next run)."
+                    )
+                }
+            }
+
+            LlmProviderType.OPENAI_COMPATIBLE_LOCAL -> {
+                when (val discovery = discoverModels(settings)) {
+                    is ModelDiscoveryResult.Success -> {
+                        val matched = discovery.models.any {
+                            it.equals(model.modelSlug, ignoreCase = true) ||
+                                it.contains(model.modelSlug, ignoreCase = true)
+                        }
+                        RuntimeBridgeSyncResult(
+                            ok = true,
+                            message = if (matched) {
+                                "Switched active GGUF to '${model.modelSlug}' — verified live on $baseUrl."
+                            } else {
+                                "Switched active GGUF to '${model.modelSlug}' (bridged for agent requests; launch llama-server with this file if not yet loaded)."
+                            }
+                        )
+                    }
+                    is ModelDiscoveryResult.BlockedByZeroTrust -> RuntimeBridgeSyncResult(
+                        ok = true,
+                        message = "Switched active GGUF to '${model.modelSlug}' locally (Zero-Trust blocked probe)."
+                    )
+                    is ModelDiscoveryResult.Error -> RuntimeBridgeSyncResult(
+                        ok = true,
+                        message = "Switched active GGUF to '${model.modelSlug}' (local runtime offline; profile queued for next execution)."
+                    )
+                }
+            }
+
+            LlmProviderType.ON_DEVICE_AUTONOMOUS -> RuntimeBridgeSyncResult(
+                ok = true,
+                message = "Switched active GGUF bridge profile to '${model.modelSlug}'."
             )
         }
     }

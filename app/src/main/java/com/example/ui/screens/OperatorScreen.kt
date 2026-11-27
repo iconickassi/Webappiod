@@ -45,9 +45,11 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,7 +87,9 @@ import com.example.data.local.WorkspaceProjectEntity
 import com.example.data.local.WorkspaceTaskEntity
 import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.SovereignSettings
+import com.example.data.repository.ParsedBoilerplateTemplate
 import com.example.engine.ai.AgentPatch
+import com.example.engine.ai.DetectedGgufModel
 import com.example.engine.ai.ParsedOperatorMessage
 import com.example.engine.ai.UploadedAttachment
 import com.example.ui.components.DiffPreviewBlock
@@ -113,11 +117,17 @@ fun OperatorScreen(
     previewHtml: String,
     previewConsole: List<String>,
     settings: SovereignSettings,
+    detectedGgufModels: List<DetectedGgufModel>,
+    activeBridgeModel: DetectedGgufModel?,
     isBusy: Boolean,
+    onSelectGgufModel: (DetectedGgufModel) -> Unit,
+    onToggleGgufAutoSwitch: (Boolean) -> Unit,
     onSelectAccount: (Long) -> Unit,
     onSelectProject: (Long) -> Unit,
     onCreateProject: (String, String, String) -> Unit,
     onCreateContainerizedProject: (String, String, String, String, String, String) -> Unit,
+    boilerplateTemplates: List<ParsedBoilerplateTemplate> = emptyList(),
+    onCreateProjectFromTemplate: ((String, String, Long, String, String, String) -> Unit)? = null,
     onSelectVibeMode: (String) -> Unit,
     onUpdateProjectContainer: (String, String, String, String) -> Unit,
     onAddTask: (String, String, String, String, String) -> Unit,
@@ -141,6 +151,7 @@ fun OperatorScreen(
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var showContainerConfigDialog by remember { mutableStateOf(false) }
     var showAddTaskDialog by remember { mutableStateOf(false) }
+    var showModelSwitchMenu by remember { mutableStateOf(false) }
     var previewViewport by remember { mutableStateOf("FULL") } // MOBILE, TABLET, FULL
 
     val activeAgentCount = workforce.count { it.enabled }
@@ -181,6 +192,10 @@ fun OperatorScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val validGgufModels = remember(detectedGgufModels) { detectedGgufModels.filter { it.isValid } }
+            val activeModelLabel = activeBridgeModel?.modelSlug
+                ?: settings.activeGgufModelName.ifBlank { settings.llmModelName.ifBlank { "On-Device" } }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -188,10 +203,10 @@ fun OperatorScreen(
             ) {
                 Text(
                     text = when {
-                        settings.airGapEnforced -> "Air-Gapped Sovereign Operator · 100% Local Encrypted Vault"
+                        settings.airGapEnforced -> "Air-Gapped Sovereign · Model: $activeModelLabel"
                         settings.llmProvider == LlmProviderType.ON_DEVICE_AUTONOMOUS ->
-                            "On-Device Sovereign Operator · Connect Local Ollama / .gguf in Enterprise"
-                        else -> "Live Local LLM: ${settings.llmModelName} @ ${settings.llmEndpointUrl}"
+                            "On-Device Engine · Active GGUF: $activeModelLabel"
+                        else -> "Local LLM: $activeModelLabel @ ${settings.llmEndpointUrl}"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -199,7 +214,114 @@ fun OperatorScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
+
+                // Live GGUF Model Switcher Pill for Agent Execution
+                Box {
+                    Surface(
+                        onClick = { showModelSwitchMenu = true },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (activeBridgeModel != null) SovereignEmerald.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeBridgeModel != null) SovereignEmerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier.testTag("operator_model_switcher_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Memory,
+                                contentDescription = "Switch active GGUF model",
+                                tint = if (activeBridgeModel != null) SovereignEmerald else ElectricCyan,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (validGgufModels.isNotEmpty()) "${activeModelLabel.take(12)} (${validGgufModels.size})" else "GGUF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (activeBridgeModel != null) SovereignEmerald else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showModelSwitchMenu,
+                        onDismissRequest = { showModelSwitchMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        if (settings.ggufAutoSwitchDuringAgent) "Auto-Switch by Task: ON" else "Auto-Switch by Task: OFF",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (settings.ggufAutoSwitchDuringAgent) SovereignEmerald else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        "Or type @model:<slug> in any command",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = ElectricCyan)
+                            },
+                            onClick = {
+                                onToggleGgufAutoSwitch(!settings.ggufAutoSwitchDuringAgent)
+                                showModelSwitchMenu = false
+                            }
+                        )
+                        HorizontalDivider()
+                        if (validGgufModels.isEmpty()) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "No verified .gguf in watched folder.\nBind folder in Enterprise > AI Engine.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = { showModelSwitchMenu = false }
+                            )
+                        } else {
+                            validGgufModels.forEach { gm ->
+                                val selected = activeBridgeModel?.id == gm.id
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = if (selected) "✓ ${gm.modelSlug}" else gm.modelSlug,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) SovereignEmerald else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                "${gm.architecture.ifBlank { "gguf" }} · ${gm.quantizationTag} · ${gm.recommendedRoles.joinToString()}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        onSelectGgufModel(gm)
+                                        showModelSwitchMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.width(6.dp))
                 StatusBeaconPill(
                     label = "$activeAgentCount AGENTS",
                     accentColor = MaterialTheme.colorScheme.primary
@@ -351,7 +473,9 @@ fun OperatorScreen(
         NewProjectDialog(
             onDismiss = { showNewProjectDialog = false },
             onCreate = onCreateProject,
-            onCreateContainerized = onCreateContainerizedProject
+            onCreateContainerized = onCreateContainerizedProject,
+            boilerplateTemplates = boilerplateTemplates,
+            onCreateFromTemplate = onCreateProjectFromTemplate
         )
     }
 

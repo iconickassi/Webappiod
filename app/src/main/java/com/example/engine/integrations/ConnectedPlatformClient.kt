@@ -4,6 +4,7 @@ import com.example.data.local.ConnectedPlatformEntity
 import com.example.data.local.GitHubAccountEntity
 import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.SovereignIdeRepository
+import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -104,8 +105,12 @@ class ConnectedPlatformClient(
 
         repository.logAudit("EGRESS_ALLOW", "PLATFORM_PROBE", hostOrErr, "ALLOW", "Probing ${platform.platformType} connector")
 
+        val plainPlatformToken = if (platform.apiToken.isNotBlank()) {
+            SovereignCryptoVault.decryptToken(platform.apiToken)
+        } else ""
+
         try {
-            val isApiProbe = platform.apiToken.isNotBlank() && (
+            val isApiProbe = plainPlatformToken.isNotBlank() && (
                 effectiveUrl.contains("api.vercel.com") ||
                     effectiveUrl.contains("api.netlify.com") ||
                     effectiveUrl.contains("/api/v4/")
@@ -113,9 +118,9 @@ class ConnectedPlatformClient(
             val reqBuilder = Request.Builder()
                 .url(effectiveUrl)
                 .header("User-Agent", "Aegis-Sovereign-Ops/3.0")
-            if (platform.apiToken.isNotBlank()) {
+            if (plainPlatformToken.isNotBlank()) {
                 val authHeader = if (platform.platformType == "GITLAB") "PRIVATE-TOKEN" else "Authorization"
-                val authVal = if (platform.platformType == "GITLAB") platform.apiToken.trim() else "Bearer ${platform.apiToken.trim()}"
+                val authVal = if (platform.platformType == "GITLAB") plainPlatformToken else "Bearer $plainPlatformToken"
                 reqBuilder.header(authHeader, authVal)
             }
             val req = if (isApiProbe) reqBuilder.get().build() else reqBuilder.head().build()
@@ -211,9 +216,12 @@ class ConnectedPlatformClient(
                 .url(platform.endpointUrl.trim())
                 .header("User-Agent", "Aegis-Sovereign-Ops/3.0")
                 .post(payload)
-            if (platform.apiToken.isNotBlank()) {
+            val plainPlatformToken = if (platform.apiToken.isNotBlank()) {
+                SovereignCryptoVault.decryptToken(platform.apiToken)
+            } else ""
+            if (plainPlatformToken.isNotBlank()) {
                 val authHeader = if (platform.platformType == "GITLAB") "PRIVATE-TOKEN" else "Authorization"
-                val authVal = if (platform.platformType == "GITLAB") platform.apiToken.trim() else "Bearer ${platform.apiToken.trim()}"
+                val authVal = if (platform.platformType == "GITLAB") plainPlatformToken else "Bearer $plainPlatformToken"
                 reqBuilder.header(authHeader, authVal)
             }
 

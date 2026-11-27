@@ -27,13 +27,21 @@ import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.ReasoningEffortLevel
 import com.example.data.preferences.SovereignPreferencesRepository
 import com.example.data.preferences.SovereignSettings
+import com.example.data.repository.BoilerplateFileSpec
+import com.example.data.repository.LedgerStorageMetrics
 import com.example.data.repository.LedgerVerificationReport
+import com.example.data.repository.ParsedBoilerplateTemplate
 import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.ai.AgentPatch
 import com.example.engine.ai.AutonomousAgentEngine
+import com.example.engine.ai.DetectedGgufModel
+import com.example.engine.ai.GgufFileSystemScanner
+import com.example.engine.ai.GgufScanResult
 import com.example.engine.ai.LocalLlmClient
+import com.example.engine.ai.LocalLlmModelBridge
 import com.example.engine.ai.LocalRuntimeAssetManager
 import com.example.engine.ai.ModelDiscoveryResult
+import com.example.engine.ai.ModelSwitchEvent
 import com.example.engine.ai.ParsedOperatorMessage
 import com.example.engine.ai.UploadedAttachment
 import com.example.engine.ide.CodeDiagnostic
@@ -98,7 +106,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = SovereignIdeRepository(db, sandbox)
     private val prefsRepo = SovereignPreferencesRepository(application)
     private val llmClient = LocalLlmClient(repository)
-    private val agentEngine = AutonomousAgentEngine(repository, llmClient)
+    private val ggufScanner = GgufFileSystemScanner(application)
+    private val modelBridge = LocalLlmModelBridge(ggufScanner, repository, prefsRepo)
+    private val agentEngine = AutonomousAgentEngine(repository, llmClient, modelBridge)
     private val terminalEngine = SovereignTerminalEngine(repository)
     private val githubClient = GitHubIntegrationClient(repository)
     private val platformClient = ConnectedPlatformClient(repository, githubClient)
@@ -177,6 +187,35 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _ledgerVerification = MutableStateFlow<LedgerVerificationReport?>(null)
     val ledgerVerification: StateFlow<LedgerVerificationReport?> = _ledgerVerification.asStateFlow()
+
+    private val _ledgerStorageMetrics = MutableStateFlow(
+        LedgerStorageMetrics(
+            totalEntries = 0,
+            estimatedBytes = 0L,
+            softLimitEntries = 500,
+            softLimitBytes = 1_048_576L,
+            usageRatio = 0f,
+            isNearLimit = false,
+            isOverLimit = false,
+            oldestTimestampMs = null,
+            newestTimestampMs = null
+        )
+    )
+    val ledgerStorageMetrics: StateFlow<LedgerStorageMetrics> = _ledgerStorageMetrics.asStateFlow()
+
+    private data class PendingLedgerArchiveAction(
+        val mode: String, // ARCHIVE_ONLY, ARCHIVE_AND_PRUNE, ARCHIVE_AND_WIPE
+        val keepLatestCount: Int = 50,
+        val clearSecurityLogs: Boolean = false,
+        val clearAiTraces: Boolean = false
+    )
+
+    private var pendingLedgerArchiveAction: PendingLedgerArchiveAction? = null
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val boilerplateTemplates: StateFlow<List<ParsedBoilerplateTemplate>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeBoilerplateTemplates(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val projectTasks: StateFlow<List<WorkspaceTaskEntity>> = _selectedProjectId
@@ -298,6 +337,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRuntimeBusy = MutableStateFlow(false)
     val isRuntimeBusy: StateFlow<Boolean> = _isRuntimeBusy.asStateFlow()
 
+    val ggufScanResult: StateFlow<GgufScanResult?> = modelBridge.scanResult
+    val detectedGgufModels: StateFlow<List<DetectedGgufModel>> = modelBridge.detectedModels
+    val activeBridgeModel: StateFlow<DetectedGgufModel?> = modelBridge.activeModel
+    val modelSwitchHistory: StateFlow<List<ModelSwitchEvent>> = modelBridge.switchHistory
+
+    private val _isScanningGgufFolder = MutableStateFlow(false)
+    val isScanningGgufFolder: StateFlow<Boolean> = _isScanningGgufFolder.asStateFlow()
+
     private val _isBackupBusy = MutableStateFlow(false)
     val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
 
@@ -330,6 +377,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 enabled = savedSettings.autoBackupEnabled,
                 intervalHours = savedSettings.backupIntervalHours
             )
+
+            // Scan bound local .gguf folder + app-private vault on startup for the model-switching bridge
+            modelBridge.scanAndSyncFolder(
+                accountId = activeAcc,
+                treeUriString = savedSettings.ggufFolderUri,
+                folderLabel = savedSettings.ggufFolderLabel,
+                currentSettings = savedSettings
+            )
         }
 
         viewModelScope.launch {
@@ -348,6 +403,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshDiagnostics(files)
                 rebuildPreviewBundle(files)
+            }
+        }
+
+        viewModelScope.launch {
+            repository.observeCryptoLedgerCount().collect {
+                _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
             }
         }
     }
@@ -847,12 +908,28 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun assignGitHubAccountToActiveProject(githubAccountId: Long?) {
         val projectId = _selectedProjectId.value ?: return
+        assignGitHubAccountToProject(projectId, githubAccountId)
+    }
+
+    fun assignGitHubAccountToProject(projectId: Long, githubAccountId: Long?) {
         viewModelScope.launch {
             repository.assignGitHubAccountToProject(projectId, githubAccountId, actor = "IDE_USER")
+            val projectName = projects.value.find { it.id == projectId }?.name ?: "Project #$projectId"
             val label = githubAccountId?.let { id -> githubAccounts.value.find { it.id == id }?.label }
             showMessage(
-                if (label != null) "Project bound exclusively to GitHub account '$label'"
-                else "Project set to Local-Only (no GitHub account assigned)"
+                if (label != null) "'$projectName' bound exclusively to Git vault '$label'"
+                else "'$projectName' set to Local-Only (no Git account assigned)"
+            )
+        }
+    }
+
+    fun reEncryptAllStoredTokens() {
+        viewModelScope.launch {
+            val upgraded = repository.reEncryptAllStoredTokens(_selectedAccountId.value)
+            _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+            showMessage(
+                if (upgraded > 0) "Re-sealed $upgraded stored credential(s) with Android Keystore AES-256-GCM"
+                else "All stored Git & platform credentials are already AES-256-GCM sealed"
             )
         }
     }
@@ -1406,10 +1483,91 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     val slug = gguf.fileName.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9._-]+"), "-")
                     prefsRepo.updateActiveGgufModel(slug, gguf.localPath)
                 }
+                val refreshedSettings = prefsRepo.getSettingsOnce()
+                modelBridge.scanAndSyncFolder(
+                    accountId = _selectedAccountId.value,
+                    treeUriString = refreshedSettings.ggufFolderUri,
+                    folderLabel = refreshedSettings.ggufFolderLabel,
+                    currentSettings = refreshedSettings
+                )
                 showMessage(summary.message)
             } finally {
                 _isRuntimeBusy.value = false
             }
+        }
+    }
+
+    // --- Local .gguf Folder Scanner & Model-Switching Bridge ---
+    fun bindGgufModelsFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            runCatching {
+                resolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val label = runCatching {
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                docId.substringAfter(':', docId).ifBlank { "Local GGUF Models Folder" }
+            }.getOrDefault("Local GGUF Models Folder")
+            prefsRepo.updateGgufFolder(treeUri.toString(), label)
+            rescanGgufFolder(overrideUri = treeUri.toString(), overrideLabel = label)
+        }
+    }
+
+    fun rescanGgufFolder(overrideUri: String? = null, overrideLabel: String? = null) {
+        if (_isScanningGgufFolder.value) return
+        viewModelScope.launch {
+            _isScanningGgufFolder.value = true
+            try {
+                val cur = prefsRepo.getSettingsOnce()
+                val uri = overrideUri ?: cur.ggufFolderUri
+                val label = overrideLabel ?: cur.ggufFolderLabel
+                val result = modelBridge.scanAndSyncFolder(
+                    accountId = _selectedAccountId.value,
+                    treeUriString = uri,
+                    folderLabel = label,
+                    currentSettings = cur
+                )
+                val msg = when {
+                    result.error != null -> result.error
+                    result.models.isEmpty() -> "Scanned '${result.folderLabel}': no .gguf files detected yet."
+                    result.invalidCount > 0 -> "Scanned '${result.folderLabel}': ${result.validCount} verified .gguf, ${result.invalidCount} invalid rejected."
+                    else -> "Scanned '${result.folderLabel}': ${result.validCount} verified .gguf model(s) ready for switching."
+                }
+                showMessage(msg)
+            } finally {
+                _isScanningGgufFolder.value = false
+            }
+        }
+    }
+
+    fun selectGgufModelForBridge(model: DetectedGgufModel) {
+        viewModelScope.launch {
+            val outcome = modelBridge.selectModel(
+                accountId = _selectedAccountId.value,
+                model = model,
+                reason = "Manual model switch via GGUF Bridge",
+                actor = "IDE_USER"
+            )
+            outcome.onSuccess { selected ->
+                val updated = prefsRepo.getSettingsOnce()
+                val sync = llmClient.syncSwitchedModelWithRuntime(updated, selected)
+                showMessage(sync.message)
+            }.onFailure { err ->
+                showMessage(err.message ?: "Unable to switch to invalid GGUF file.")
+            }
+        }
+    }
+
+    fun setGgufAutoSwitch(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.updateGgufAutoSwitch(enabled)
+            showMessage(
+                if (enabled) "Auto model-switching ENABLED during agent execution"
+                else "Auto model-switching DISABLED (pinned to active GGUF model)"
+            )
         }
     }
 
@@ -1420,6 +1578,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 if (activated != null) {
                     val slug = activated.fileName.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9._-]+"), "-")
                     prefsRepo.updateActiveGgufModel(slug, activated.localPath)
+                    val cur = prefsRepo.getSettingsOnce()
+                    modelBridge.scanAndSyncFolder(_selectedAccountId.value, cur.ggufFolderUri, cur.ggufFolderLabel, cur)
                     showMessage("Activated local model '${activated.fileName}'")
                 }
             } else {
@@ -1547,15 +1707,195 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Cryptographic Audit Ledger Verification ---
+    // --- Cryptographic Audit Ledger Verification & Manual Maintenance ---
     fun verifyCryptoLedgerIntegrity() {
         viewModelScope.launch {
             val report = repository.verifyCryptoAuditLedgerIntegrity()
             _ledgerVerification.value = report
+            _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
             showMessage(
                 if (report.isIntact) "SHA-256 Ledger INTACT (${report.totalEntries} blocks, head ${report.headHash.take(12)})"
                 else "ALERT: Ledger hash mismatch at block #${report.brokenAtSequence}"
             )
+        }
+    }
+
+    fun prepareLedgerArchiveAction(
+        mode: String,
+        keepLatestCount: Int = 50,
+        clearSecurityLogs: Boolean = false,
+        clearAiTraces: Boolean = false
+    ) {
+        pendingLedgerArchiveAction = PendingLedgerArchiveAction(
+            mode = mode,
+            keepLatestCount = keepLatestCount,
+            clearSecurityLogs = clearSecurityLogs,
+            clearAiTraces = clearAiTraces
+        )
+    }
+
+    fun executeLedgerArchiveToUri(uri: Uri) {
+        val action = pendingLedgerArchiveAction ?: PendingLedgerArchiveAction(mode = "ARCHIVE_ONLY")
+        pendingLedgerArchiveAction = null
+        viewModelScope.launch {
+            val allEntries = repository.getAllCryptoLedgerAsc()
+            if (allEntries.isEmpty()) {
+                showMessage("Cryptographic Audit Ledger is already empty")
+                return@launch
+            }
+            val entriesToArchive = when (action.mode) {
+                "ARCHIVE_AND_PRUNE" -> {
+                    val safeKeep = action.keepLatestCount.coerceAtLeast(0)
+                    if (allEntries.size > safeKeep) allEntries.dropLast(safeKeep) else allEntries
+                }
+                else -> allEntries
+            }
+            val reason = when (action.mode) {
+                "ARCHIVE_AND_PRUNE" -> "Manual Archive & Prune (retaining newest ${action.keepLatestCount} blocks)"
+                "ARCHIVE_AND_WIPE" -> "Pre-Wipe Complete Cryptographic Ledger Archive"
+                else -> "Manual Full Cryptographic Ledger Archive"
+            }
+            val (zipBytes, zipSha) = withContext(Dispatchers.IO) {
+                repository.buildCryptoLedgerArchiveZipBytes(entriesToArchive, reason)
+            }
+            val writeError = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri)
+                        ?: error("Unable to open destination file stream")
+                    stream.use { it.write(zipBytes) }
+                }.exceptionOrNull()
+            }
+            if (writeError != null) {
+                showMessage("Failed to write archive ZIP: ${writeError.message ?: "I/O error"}")
+                return@launch
+            }
+
+            val label = uri.lastPathSegment?.substringAfterLast('/') ?: "ledger_archive.zip"
+            when (action.mode) {
+                "ARCHIVE_AND_PRUNE" -> {
+                    val result = repository.archiveAndPruneCryptoLedger(
+                        keepLatestCount = action.keepLatestCount,
+                        archiveSha256 = zipSha,
+                        archiveLabel = label,
+                        accountId = _selectedAccountId.value
+                    )
+                    showMessage(result.summary)
+                }
+                "ARCHIVE_AND_WIPE" -> {
+                    val result = repository.secureWipeCryptoLedger(
+                        archiveSha256 = zipSha,
+                        clearSecurityAuditLogs = action.clearSecurityLogs,
+                        clearAiTraces = action.clearAiTraces,
+                        accountId = _selectedAccountId.value
+                    )
+                    showMessage("Archived ZIP (${zipSha.take(12)}) · ${result.summary}")
+                }
+                else -> {
+                    repository.appendCryptoAudit(
+                        eventType = "BACKUP_EXPORT",
+                        actor = "VAULT_MAINTENANCE",
+                        target = label,
+                        verdict = "ALLOW",
+                        payloadSummary = "Exported ${entriesToArchive.size} ledger block(s) to $label (ZIP SHA-256 ${zipSha.take(16)})",
+                        accountId = _selectedAccountId.value
+                    )
+                    showMessage("Exported ${entriesToArchive.size} ledger block(s) to ZIP (SHA-256 ${zipSha.take(12)})")
+                }
+            }
+            _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
+            _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+        }
+    }
+
+    fun secureWipeCryptoLedgerDirect(clearSecurityAuditLogs: Boolean, clearAiTraces: Boolean) {
+        viewModelScope.launch {
+            val result = repository.secureWipeCryptoLedger(
+                archiveSha256 = null,
+                clearSecurityAuditLogs = clearSecurityAuditLogs,
+                clearAiTraces = clearAiTraces,
+                accountId = _selectedAccountId.value
+            )
+            _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
+            _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+            showMessage(result.summary)
+        }
+    }
+
+    // --- Reusable Boilerplate Project Templates ---
+    fun saveBoilerplateTemplate(
+        existingId: Long,
+        name: String,
+        stackLabel: String,
+        description: String,
+        defaultCategory: String,
+        defaultContainerProfile: String,
+        defaultVibeMode: String,
+        folders: List<String>,
+        files: List<BoilerplateFileSpec>
+    ) {
+        viewModelScope.launch {
+            repository.saveBoilerplateTemplate(
+                accountId = _selectedAccountId.value,
+                existingId = existingId,
+                name = name,
+                stackLabel = stackLabel,
+                description = description,
+                defaultCategory = defaultCategory,
+                defaultContainerProfile = defaultContainerProfile,
+                defaultVibeMode = defaultVibeMode,
+                rawFolders = folders,
+                rawFiles = files
+            )
+            showMessage("Saved reusable boilerplate template '${name.trim()}'")
+        }
+    }
+
+    fun saveActiveProjectAsBoilerplateTemplate(name: String, stackLabel: String, description: String) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            val savedId = repository.saveProjectAsBoilerplateTemplate(
+                projectId = projectId,
+                templateName = name,
+                stackLabel = stackLabel,
+                description = description
+            )
+            if (savedId != null) {
+                showMessage("Captured active workspace as boilerplate '${name.trim()}'")
+            }
+        }
+    }
+
+    fun deleteBoilerplateTemplate(templateId: Long) {
+        viewModelScope.launch {
+            repository.deleteBoilerplateTemplate(templateId)
+            showMessage("Removed custom boilerplate template")
+        }
+    }
+
+    fun createProjectFromBoilerplateTemplate(
+        name: String,
+        description: String,
+        templateId: Long,
+        categoryOverride: String? = null,
+        containerOverride: String? = null,
+        vibeOverride: String? = null
+    ) {
+        viewModelScope.launch {
+            val id = repository.createProjectFromBoilerplateTemplate(
+                accountId = _selectedAccountId.value,
+                name = name,
+                description = description,
+                templateId = templateId,
+                categoryOverride = categoryOverride,
+                containerOverride = containerOverride,
+                vibeOverride = vibeOverride
+            )
+            if (id != null) {
+                selectProject(id)
+                showMessage("Scaffolded workspace '$name' from boilerplate template")
+            } else {
+                showMessage("Template not found")
+            }
         }
     }
 

@@ -23,9 +23,10 @@ import androidx.room.RoomDatabase
         AiTraceEventEntity::class,
         BackupExportRecordEntity::class,
         CryptoAuditLedgerEntity::class,
-        WorkspaceTaskEntity::class
+        WorkspaceTaskEntity::class,
+        ProjectBoilerplateTemplateEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class SovereignIdeDatabase : RoomDatabase() {
@@ -46,6 +47,7 @@ abstract class SovereignIdeDatabase : RoomDatabase() {
     abstract fun backupExportRecordDao(): BackupExportRecordDao
     abstract fun cryptoAuditLedgerDao(): CryptoAuditLedgerDao
     abstract fun workspaceTaskDao(): WorkspaceTaskDao
+    abstract fun boilerplateTemplateDao(): ProjectBoilerplateTemplateDao
 
     companion object {
         @Volatile

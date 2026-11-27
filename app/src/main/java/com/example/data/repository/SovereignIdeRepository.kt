@@ -12,6 +12,7 @@ import com.example.data.local.FileSandboxManager
 import com.example.data.local.GitHubAccountEntity
 import com.example.data.local.LocalRuntimeAssetEntity
 import com.example.data.local.OperatorChatMessageEntity
+import com.example.data.local.ProjectBoilerplateTemplateEntity
 import com.example.data.local.SecurityAuditEntity
 import com.example.data.local.SovereignIdeDatabase
 import com.example.data.local.WorkforceAgentEntity
@@ -22,10 +23,15 @@ import com.example.data.local.WorkspaceTaskEntity
 import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 data class LedgerVerificationReport(
     val totalEntries: Int,
@@ -33,6 +39,38 @@ data class LedgerVerificationReport(
     val headHash: String,
     val brokenAtSequence: Long? = null,
     val verifiedAt: Long = System.currentTimeMillis()
+)
+
+data class LedgerStorageMetrics(
+    val totalEntries: Int,
+    val estimatedBytes: Long,
+    val softLimitEntries: Int,
+    val softLimitBytes: Long,
+    val usageRatio: Float,
+    val isNearLimit: Boolean,
+    val isOverLimit: Boolean,
+    val oldestTimestampMs: Long? = null,
+    val newestTimestampMs: Long? = null
+)
+
+data class LedgerMaintenanceResult(
+    val archivedCount: Int,
+    val prunedCount: Int,
+    val remainingCount: Int,
+    val archiveSha256: String,
+    val checkpointHash: String,
+    val summary: String
+)
+
+data class BoilerplateFileSpec(
+    val path: String,
+    val content: String
+)
+
+data class ParsedBoilerplateTemplate(
+    val entity: ProjectBoilerplateTemplateEntity,
+    val folders: List<String>,
+    val files: List<BoilerplateFileSpec>
 )
 
 class SovereignIdeRepository(
@@ -56,6 +94,7 @@ class SovereignIdeRepository(
     private val backupExportDao = db.backupExportRecordDao()
     private val cryptoLedgerDao = db.cryptoAuditLedgerDao()
     private val taskDao = db.workspaceTaskDao()
+    private val boilerplateTemplateDao = db.boilerplateTemplateDao()
     private val ledgerMutex = Mutex()
 
     // --- Enterprise Accounts ---
@@ -79,6 +118,7 @@ class SovereignIdeRepository(
         )
         seedDefaultWorkforceForAccount(id)
         seedDefaultOpsForAccount(id)
+        ensureBuiltInBoilerplateTemplates(id)
         createProject(
             accountId = id,
             name = "$cleanName Starter App",
@@ -193,13 +233,16 @@ class SovereignIdeRepository(
         connectedPlatformDao.getPlatformById(platformId)
 
     suspend fun upsertConnectedPlatform(platform: ConnectedPlatformEntity): Long {
-        val id = connectedPlatformDao.upsertPlatform(platform)
+        val sealedToken = if (platform.apiToken.isBlank()) ""
+        else SovereignCryptoVault.encryptToken(platform.apiToken)
+        val sealedPlatform = platform.copy(apiToken = sealedToken)
+        val id = connectedPlatformDao.upsertPlatform(sealedPlatform)
         logAudit(
             category = "PLATFORM_OPS",
             actor = "OPS_ADMIN",
-            target = "${platform.platformType}:${platform.name}",
+            target = "${sealedPlatform.platformType}:${sealedPlatform.name}",
             verdict = "ALLOW",
-            details = "Saved platform connector (enabled=${platform.enabled}, env=${platform.environmentLabel})"
+            details = "Saved platform connector (enabled=${sealedPlatform.enabled}, env=${sealedPlatform.environmentLabel}, token=${SovereignCryptoVault.tokenProtectionBadge(sealedToken)})"
         )
         return id
     }
@@ -278,6 +321,38 @@ class SovereignIdeRepository(
             accountId = sealedAccount.enterpriseAccountId
         )
         return id
+    }
+
+    /**
+     * Re-encrypts any legacy unencrypted Git provider or connected platform tokens using Android Keystore AES-256-GCM.
+     */
+    suspend fun reEncryptAllStoredTokens(enterpriseAccountId: Long): Int {
+        var upgraded = 0
+        gitHubAccountDao.getGitHubAccountsOnce(enterpriseAccountId).forEach { acc ->
+            if (acc.personalAccessToken.isNotBlank() && !SovereignCryptoVault.isEncrypted(acc.personalAccessToken)) {
+                gitHubAccountDao.upsertGitHubAccount(
+                    acc.copy(personalAccessToken = SovereignCryptoVault.encryptToken(acc.personalAccessToken))
+                )
+                upgraded++
+            }
+        }
+        connectedPlatformDao.getPlatformsOnce(enterpriseAccountId).forEach { plat ->
+            if (plat.apiToken.isNotBlank() && !SovereignCryptoVault.isEncrypted(plat.apiToken)) {
+                connectedPlatformDao.upsertPlatform(
+                    plat.copy(apiToken = SovereignCryptoVault.encryptToken(plat.apiToken))
+                )
+                upgraded++
+            }
+        }
+        appendCryptoAudit(
+            eventType = "GIT_CREDENTIAL",
+            actor = "VAULT_MAINTENANCE",
+            target = "account#$enterpriseAccountId",
+            verdict = "ALLOW",
+            payloadSummary = "Verified AES-256-GCM keystore sealing across all Git & platform credentials ($upgraded upgraded)",
+            accountId = enterpriseAccountId
+        )
+        return upgraded
     }
 
     private fun defaultApiBaseForProvider(providerType: String): String = when (providerType.uppercase()) {
@@ -400,7 +475,274 @@ class SovereignIdeRepository(
     // --- Append-Only SHA-256 Hash-Chained Cryptographic Audit Ledger ---
     fun observeCryptoLedger(): Flow<List<CryptoAuditLedgerEntity>> = cryptoLedgerDao.observeLedger()
 
+    fun observeCryptoLedgerCount(): Flow<Int> = cryptoLedgerDao.observeEntryCount()
+
     suspend fun getAllCryptoLedgerAsc(): List<CryptoAuditLedgerEntity> = cryptoLedgerDao.getAllOrderedAsc()
+
+    suspend fun getCryptoLedgerStorageMetrics(
+        softLimitEntries: Int = 500,
+        softLimitBytes: Long = 1_048_576L
+    ): LedgerStorageMetrics {
+        val entries = cryptoLedgerDao.getAllOrderedAsc()
+        val count = entries.size
+        val bytes = cryptoLedgerDao.getEstimatedBytes()
+        val entryRatio = count.toFloat() / softLimitEntries.coerceAtLeast(1).toFloat()
+        val byteRatio = bytes.toFloat() / softLimitBytes.coerceAtLeast(1L).toFloat()
+        val maxRatio = maxOf(entryRatio, byteRatio).coerceAtLeast(0f)
+        return LedgerStorageMetrics(
+            totalEntries = count,
+            estimatedBytes = bytes,
+            softLimitEntries = softLimitEntries,
+            softLimitBytes = softLimitBytes,
+            usageRatio = maxRatio.coerceAtMost(1f),
+            isNearLimit = maxRatio >= 0.75f,
+            isOverLimit = maxRatio >= 1.0f,
+            oldestTimestampMs = entries.firstOrNull()?.timestamp,
+            newestTimestampMs = entries.lastOrNull()?.timestamp
+        )
+    }
+
+    /**
+     * Packages selected cryptographic audit ledger blocks into a tamper-evident ZIP archive
+     * containing `ledger_archive.json` and a human-readable `archive_receipt.txt`, returning
+     * Pair(zipBytes, sha256HexOfZip).
+     */
+    fun buildCryptoLedgerArchiveZipBytes(
+        entriesToArchive: List<CryptoAuditLedgerEntity>,
+        reason: String
+    ): Pair<ByteArray, String> {
+        val root = JSONObject().apply {
+            put("format", "aegis-crypto-audit-ledger-archive-v1")
+            put("archivedAtMs", System.currentTimeMillis())
+            put("reason", reason)
+            put("entryCount", entriesToArchive.size)
+            put("firstSequence", entriesToArchive.firstOrNull()?.sequenceNumber ?: 0L)
+            put("lastSequence", entriesToArchive.lastOrNull()?.sequenceNumber ?: 0L)
+            put("firstHash", entriesToArchive.firstOrNull()?.entryHash ?: SovereignCryptoVault.GENESIS_HASH)
+            put("lastHash", entriesToArchive.lastOrNull()?.entryHash ?: SovereignCryptoVault.GENESIS_HASH)
+            put(
+                "entries",
+                JSONArray().apply {
+                    entriesToArchive.forEach { e ->
+                        put(
+                            JSONObject().apply {
+                                put("sequenceNumber", e.sequenceNumber)
+                                put("timestamp", e.timestamp)
+                                put("accountId", e.accountId)
+                                put("projectId", e.projectId)
+                                put("eventType", e.eventType)
+                                put("actor", e.actor)
+                                put("target", e.target)
+                                put("verdict", e.verdict)
+                                put("payloadSummary", e.payloadSummary)
+                                put("payloadSha256", e.payloadSha256)
+                                put("previousEntryHash", e.previousEntryHash)
+                                put("entryHash", e.entryHash)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+        val jsonText = root.toString(2)
+        val jsonSha = SovereignCryptoVault.sha256Hex(jsonText)
+        val receipt = buildString {
+            appendLine("AEGIS SOVEREIGN IDE — CRYPTOGRAPHIC AUDIT LEDGER ARCHIVE RECEIPT")
+            appendLine("================================================================")
+            appendLine("Archived Entries : ${entriesToArchive.size}")
+            appendLine("Sequence Range   : #${entriesToArchive.firstOrNull()?.sequenceNumber ?: 0} .. #${entriesToArchive.lastOrNull()?.sequenceNumber ?: 0}")
+            appendLine("Prior Head Hash  : ${entriesToArchive.lastOrNull()?.entryHash ?: SovereignCryptoVault.GENESIS_HASH}")
+            appendLine("JSON SHA-256     : $jsonSha")
+            appendLine("Maintenance Note : $reason")
+        }
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("ledger_archive.json"))
+            zos.write(jsonText.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("archive_receipt.txt"))
+            zos.write(receipt.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val bytes = baos.toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        return bytes to digest
+    }
+
+    /**
+     * Prunes historical blocks while retaining the newest `keepLatestCount` entries and re-anchoring
+     * the chain onto a verifiable Sequence #1 LEDGER_CHECKPOINT block so SHA-256 integrity stays 100% intact.
+     */
+    suspend fun archiveAndPruneCryptoLedger(
+        keepLatestCount: Int,
+        archiveSha256: String,
+        archiveLabel: String,
+        actor: String = "VAULT_MAINTENANCE",
+        accountId: Long = 0L
+    ): LedgerMaintenanceResult = ledgerMutex.withLock {
+        val all = cryptoLedgerDao.getAllOrderedAsc()
+        val safeKeep = keepLatestCount.coerceAtLeast(0)
+        if (all.size <= safeKeep) {
+            val head = all.lastOrNull()?.entryHash ?: SovereignCryptoVault.GENESIS_HASH
+            return@withLock LedgerMaintenanceResult(
+                archivedCount = all.size,
+                prunedCount = 0,
+                remainingCount = all.size,
+                archiveSha256 = archiveSha256,
+                checkpointHash = head,
+                summary = "Archived ${all.size} ledger block(s) (SHA-256 ${archiveSha256.take(12)}); no blocks exceeded retention threshold ($safeKeep)."
+            )
+        }
+
+        val pruned = all.dropLast(safeKeep)
+        val kept = all.takeLast(safeKeep)
+        val priorCutoffHash = pruned.lastOrNull()?.entryHash ?: SovereignCryptoVault.GENESIS_HASH
+        val ts = System.currentTimeMillis()
+        val checkpointSummary = "Archived & pruned ${pruned.size} historical block(s) (#${pruned.first().sequenceNumber}..#${pruned.last().sequenceNumber}) -> $archiveLabel | archiveSHA=${archiveSha256.take(16)} | priorCutoff=${priorCutoffHash.take(16)}"
+        val checkpointPayloadSha = SovereignCryptoVault.sha256Hex("$checkpointSummary|$archiveSha256|$priorCutoffHash")
+        val checkpointHash = SovereignCryptoVault.computeLedgerEntryHash(
+            sequenceNumber = 1L,
+            timestamp = ts,
+            accountId = accountId,
+            projectId = 0L,
+            eventType = "LEDGER_CHECKPOINT",
+            actor = actor,
+            target = "ledger_archive_prune",
+            verdict = "ALLOW",
+            payloadSha256 = checkpointPayloadSha,
+            previousEntryHash = SovereignCryptoVault.GENESIS_HASH
+        )
+
+        val rebuilt = mutableListOf(
+            CryptoAuditLedgerEntity(
+                sequenceNumber = 1L,
+                timestamp = ts,
+                accountId = accountId,
+                projectId = 0L,
+                eventType = "LEDGER_CHECKPOINT",
+                actor = actor,
+                target = "ledger_archive_prune",
+                verdict = "ALLOW",
+                payloadSummary = checkpointSummary.take(300),
+                payloadSha256 = checkpointPayloadSha,
+                previousEntryHash = SovereignCryptoVault.GENESIS_HASH,
+                entryHash = checkpointHash
+            )
+        )
+
+        var prevHash = checkpointHash
+        var seq = 2L
+        kept.forEach { orig ->
+            val nextHash = SovereignCryptoVault.computeLedgerEntryHash(
+                sequenceNumber = seq,
+                timestamp = orig.timestamp,
+                accountId = orig.accountId,
+                projectId = orig.projectId,
+                eventType = orig.eventType,
+                actor = orig.actor,
+                target = orig.target,
+                verdict = orig.verdict,
+                payloadSha256 = orig.payloadSha256,
+                previousEntryHash = prevHash
+            )
+            rebuilt.add(
+                orig.copy(
+                    id = 0,
+                    sequenceNumber = seq,
+                    previousEntryHash = prevHash,
+                    entryHash = nextHash
+                )
+            )
+            prevHash = nextHash
+            seq++
+        }
+
+        cryptoLedgerDao.deleteAllEntries()
+        cryptoLedgerDao.insertEntries(rebuilt)
+        logAudit(
+            category = "LEDGER_MAINTENANCE",
+            actor = actor,
+            target = archiveLabel,
+            verdict = "ALLOW",
+            details = "Archived & pruned ${pruned.size} historical block(s); retained ${kept.size} recent block(s) with intact SHA-256 checkpoint."
+        )
+
+        LedgerMaintenanceResult(
+            archivedCount = pruned.size,
+            prunedCount = pruned.size,
+            remainingCount = rebuilt.size,
+            archiveSha256 = archiveSha256,
+            checkpointHash = checkpointHash,
+            summary = "Archived & pruned ${pruned.size} historical block(s). Retained ${kept.size} recent block(s) + verified SHA-256 checkpoint."
+        )
+    }
+
+    /**
+     * Securely wipes all historical blocks from the local Room Cryptographic Audit Ledger
+     * and seals a fresh Sequence #1 LEDGER_CHECKPOINT genesis block referencing the prior head hash.
+     */
+    suspend fun secureWipeCryptoLedger(
+        archiveSha256: String?,
+        clearSecurityAuditLogs: Boolean,
+        clearAiTraces: Boolean,
+        actor: String = "VAULT_MAINTENANCE",
+        accountId: Long = 0L
+    ): LedgerMaintenanceResult = ledgerMutex.withLock {
+        val all = cryptoLedgerDao.getAllOrderedAsc()
+        val wipedCount = all.size
+        val priorHead = all.lastOrNull()?.entryHash ?: SovereignCryptoVault.GENESIS_HASH
+
+        cryptoLedgerDao.deleteAllEntries()
+        if (clearSecurityAuditLogs) auditDao.clearLogs()
+        if (clearAiTraces) aiTraceDao.clearAllTraces()
+
+        val ts = System.currentTimeMillis()
+        val archiveNote = if (!archiveSha256.isNullOrBlank()) "archiveSHA=${archiveSha256.take(16)}" else "unarchived manual wipe"
+        val summary = "Securely wiped $wipedCount historical ledger block(s) ($archiveNote, priorHead=${priorHead.take(16)}, tracesCleared=$clearAiTraces)"
+        val payloadSha = SovereignCryptoVault.sha256Hex("$summary|$priorHead|${archiveSha256.orEmpty()}")
+        val checkpointHash = SovereignCryptoVault.computeLedgerEntryHash(
+            sequenceNumber = 1L,
+            timestamp = ts,
+            accountId = accountId,
+            projectId = 0L,
+            eventType = "LEDGER_CHECKPOINT",
+            actor = actor,
+            target = "ledger_secure_wipe",
+            verdict = "ALLOW",
+            payloadSha256 = payloadSha,
+            previousEntryHash = SovereignCryptoVault.GENESIS_HASH
+        )
+        cryptoLedgerDao.insertEntry(
+            CryptoAuditLedgerEntity(
+                sequenceNumber = 1L,
+                timestamp = ts,
+                accountId = accountId,
+                projectId = 0L,
+                eventType = "LEDGER_CHECKPOINT",
+                actor = actor,
+                target = "ledger_secure_wipe",
+                verdict = "ALLOW",
+                payloadSummary = summary.take(300),
+                payloadSha256 = payloadSha,
+                previousEntryHash = SovereignCryptoVault.GENESIS_HASH,
+                entryHash = checkpointHash
+            )
+        )
+        logAudit("LEDGER_MAINTENANCE", actor, "crypto_audit_ledger", "ALLOW", summary)
+
+        LedgerMaintenanceResult(
+            archivedCount = if (!archiveSha256.isNullOrBlank()) wipedCount else 0,
+            prunedCount = wipedCount,
+            remainingCount = 1,
+            archiveSha256 = archiveSha256.orEmpty(),
+            checkpointHash = checkpointHash,
+            summary = "Securely wiped $wipedCount historical block(s) and sealed new SHA-256 genesis checkpoint."
+        )
+    }
 
     suspend fun appendCryptoAudit(
         eventType: String,
@@ -493,6 +835,349 @@ class SovereignIdeRepository(
             isIntact = true,
             headHash = entries.last().entryHash
         )
+    }
+
+    // --- Reusable Boilerplate Project Template System ---
+    fun observeBoilerplateTemplates(accountId: Long): Flow<List<ParsedBoilerplateTemplate>> =
+        boilerplateTemplateDao.observeTemplatesForAccount(accountId).map { list ->
+            list.map(::parseBoilerplateTemplate)
+        }
+
+    suspend fun ensureBuiltInBoilerplateTemplates(accountId: Long) {
+        val existing = boilerplateTemplateDao.getTemplatesForAccountOnce(accountId)
+        if (existing.isNotEmpty()) return
+
+        val defaults = listOf(
+            buildTemplateEntity(
+                accountId = accountId,
+                name = "Zero-Trust Web App Stack",
+                stackLabel = "WEB_STACK",
+                description = "Strict CSP HTML/CSS/JS workspace with modular src/ folders and config manifest.",
+                defaultCategory = "WEB_APP",
+                defaultContainerProfile = "STRICT_SANDBOX",
+                defaultVibeMode = "VIBE_BUILDER",
+                folders = listOf("src/styles", "src/scripts", "config", "docs"),
+                files = listOf(
+                    BoilerplateFileSpec(
+                        "index.html",
+                        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self' 'unsafe-inline'; connect-src 'none';\" />\n  <title>{{PROJECT_NAME}}</title>\n  <link rel=\"stylesheet\" href=\"src/styles/main.css\" />\n</head>\n<body>\n  <main class=\"app\">\n    <h1>{{PROJECT_NAME}}</h1>\n    <p>Provisioned from Zero-Trust Web App Stack boilerplate.</p>\n  </main>\n  <script src=\"src/scripts/app.js\"></script>\n</body>\n</html>\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "src/styles/main.css",
+                        ":root { --bg: #070b12; --ink: #edf4ff; --accent: #10e89a; }\nbody { margin: 0; padding: 24px; background: var(--bg); color: var(--ink); font-family: system-ui, sans-serif; }\n.app { max-width: 780px; margin: 0 auto; }\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "src/scripts/app.js",
+                        "console.log('{{PROJECT_SLUG}} booted cleanly in air-gapped preview');\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "config/project.json",
+                        "{\n  \"name\": \"{{PROJECT_NAME}}\",\n  \"slug\": \"{{PROJECT_SLUG}}\",\n  \"stack\": \"WEB_STACK\",\n  \"csp\": \"strict-offline\"\n}\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "README.md",
+                        "# {{PROJECT_NAME}}\n\nScaffolded from **Zero-Trust Web App Stack**.\n"
+                    )
+                ),
+                isBuiltIn = true
+            ),
+            buildTemplateEntity(
+                accountId = accountId,
+                name = "Kotlin Clean Architecture Core",
+                stackLabel = "KOTLIN_ANDROID",
+                description = "Layered domain/data/service Kotlin layout with unit test folder and build config.",
+                defaultCategory = "MOBILE_ANDROID",
+                defaultContainerProfile = "STRICT_SANDBOX",
+                defaultVibeMode = "ARCHITECT_DEEP",
+                folders = listOf("src/main/kotlin/domain", "src/main/kotlin/data", "src/test/kotlin", "config"),
+                files = listOf(
+                    BoilerplateFileSpec(
+                        "src/main/kotlin/domain/Models.kt",
+                        "package com.sovereign.{{PROJECT_SLUG}}.domain\n\ndata class SovereignRecord(val id: String, val label: String, val createdAtMs: Long = System.currentTimeMillis())\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "src/main/kotlin/data/Repository.kt",
+                        "package com.sovereign.{{PROJECT_SLUG}}.data\n\nimport com.sovereign.{{PROJECT_SLUG}}.domain.SovereignRecord\n\nclass InMemoryRepository {\n    private val store = linkedMapOf<String, SovereignRecord>()\n    fun save(record: SovereignRecord) { store[record.id] = record }\n    fun all(): List<SovereignRecord> = store.values.toList()\n}\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "src/test/kotlin/RepositoryTest.kt",
+                        "// Add JVM / Robolectric unit tests for {{PROJECT_NAME}} here\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "config/stack.json",
+                        "{\n  \"project\": \"{{PROJECT_NAME}}\",\n  \"stack\": \"KOTLIN_ANDROID\",\n  \"architecture\": \"clean-mvvm\"\n}\n"
+                    ),
+                    BoilerplateFileSpec("README.md", "# {{PROJECT_NAME}}\n\nKotlin Clean Architecture boilerplate.\n")
+                ),
+                isBuiltIn = true
+            ),
+            buildTemplateEntity(
+                accountId = accountId,
+                name = "Python FastAPI Service Stack",
+                stackLabel = "PYTHON_FASTAPI",
+                description = "Modular FastAPI app layout with routers, core config, pytest directory, and requirements.",
+                defaultCategory = "BACKEND_API",
+                defaultContainerProfile = "DEV_CONTAINER",
+                defaultVibeMode = "PRODUCTION_ENGINEER",
+                folders = listOf("app/routers", "app/core", "tests", "scripts"),
+                files = listOf(
+                    BoilerplateFileSpec(
+                        "app/main.py",
+                        "\"\"\"{{PROJECT_NAME}} — FastAPI Service Entrypoint.\"\"\"\nfrom app.core.config import SETTINGS\nfrom app.routers.health import health_check\n\nif __name__ == \"__main__\":\n    print(SETTINGS, health_check())\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "app/core/config.py",
+                        "SETTINGS = {\n    \"service\": \"{{PROJECT_SLUG}}\",\n    \"zero_trust\": True,\n    \"env\": \"local\",\n}\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "app/routers/health.py",
+                        "def health_check() -> dict:\n    return {\"status\": \"ok\", \"service\": \"{{PROJECT_SLUG}}\"}\n"
+                    ),
+                    BoilerplateFileSpec("tests/test_health.py", "from app.routers.health import health_check\n\ndef test_ok():\n    assert health_check()[\"status\"] == \"ok\"\n"),
+                    BoilerplateFileSpec("requirements.txt", "fastapi>=0.115.0\nuvicorn>=0.30.0\npytest>=8.0.0\n"),
+                    BoilerplateFileSpec("README.md", "# {{PROJECT_NAME}}\n\nPython FastAPI modular backend boilerplate.\n")
+                ),
+                isBuiltIn = true
+            ),
+            buildTemplateEntity(
+                accountId = accountId,
+                name = "TypeScript & React SPA Stack",
+                stackLabel = "TYPESCRIPT_REACT",
+                description = "Typed React/Vite folder hierarchy with components, hooks, styles, and strict tsconfig.",
+                defaultCategory = "WEB_APP",
+                defaultContainerProfile = "DEV_CONTAINER",
+                defaultVibeMode = "VIBE_BUILDER",
+                folders = listOf("src/components", "src/hooks", "src/styles", "public"),
+                files = listOf(
+                    BoilerplateFileSpec(
+                        "package.json",
+                        "{\n  \"name\": \"{{PROJECT_SLUG}}\",\n  \"private\": true,\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"scripts\": {\n    \"dev\": \"vite\",\n    \"build\": \"tsc && vite build\"\n  }\n}\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "tsconfig.json",
+                        "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"ESNext\",\n    \"strict\": true,\n    \"jsx\": \"react-jsx\"\n  }\n}\n"
+                    ),
+                    BoilerplateFileSpec(
+                        "src/App.tsx",
+                        "export function App() {\n  return (\n    <main>\n      <h1>{{PROJECT_NAME}}</h1>\n      <p>TypeScript + React boilerplate ready.</p>\n    </main>\n  );\n}\n"
+                    ),
+                    BoilerplateFileSpec("src/styles/tokens.css", ":root { --surface: #0c111b; --primary: #10e89a; }\n"),
+                    BoilerplateFileSpec("README.md", "# {{PROJECT_NAME}}\n\nTypeScript & React SPA boilerplate.\n")
+                ),
+                isBuiltIn = true
+            )
+        )
+        defaults.forEach { boilerplateTemplateDao.upsertTemplate(it) }
+    }
+
+    suspend fun saveBoilerplateTemplate(
+        accountId: Long,
+        existingId: Long = 0L,
+        name: String,
+        stackLabel: String,
+        description: String,
+        defaultCategory: String,
+        defaultContainerProfile: String,
+        defaultVibeMode: String,
+        rawFolders: List<String>,
+        rawFiles: List<BoilerplateFileSpec>
+    ): Long {
+        val sanitizedFolders = rawFolders
+            .mapNotNull { ZeroTrustGuard.sanitizeRelativePath(it.trim().trim('/')) }
+            .distinct()
+        val sanitizedFiles = rawFiles
+            .mapNotNull { spec ->
+                val cleanPath = ZeroTrustGuard.sanitizeRelativePath(spec.path) ?: return@mapNotNull null
+                BoilerplateFileSpec(cleanPath, spec.content)
+            }
+            .distinctBy { it.path }
+
+        val entity = buildTemplateEntity(
+            id = existingId,
+            accountId = accountId,
+            name = name.trim().ifBlank { "Custom Stack Template" }.take(64),
+            stackLabel = stackLabel.trim().uppercase(Locale.US).ifBlank { "CUSTOM" },
+            description = description.trim().take(240),
+            defaultCategory = defaultCategory,
+            defaultContainerProfile = defaultContainerProfile,
+            defaultVibeMode = defaultVibeMode,
+            folders = sanitizedFolders,
+            files = sanitizedFiles,
+            isBuiltIn = false
+        )
+        val savedId = boilerplateTemplateDao.upsertTemplate(entity)
+        appendCryptoAudit(
+            eventType = "SECURITY_GATE",
+            actor = "IDE_USER",
+            target = "template:${entity.name}",
+            verdict = "ALLOW",
+            payloadSummary = "Saved boilerplate template '${entity.name}' (${entity.stackLabel}, ${sanitizedFolders.size} folders, ${sanitizedFiles.size} files)",
+            accountId = accountId
+        )
+        return savedId
+    }
+
+    suspend fun saveProjectAsBoilerplateTemplate(
+        projectId: Long,
+        templateName: String,
+        stackLabel: String,
+        description: String
+    ): Long? {
+        val project = projectDao.getProjectById(projectId) ?: return null
+        val files = fileDao.getFilesForProjectOnce(projectId)
+        val folders = files
+            .mapNotNull { f -> f.relativePath.substringBeforeLast('/', "").takeIf { it.isNotBlank() } }
+            .distinct()
+            .sorted()
+        val specs = files.map { f ->
+            val templatized = f.content.replace(project.name, "{{PROJECT_NAME}}")
+            BoilerplateFileSpec(f.relativePath, templatized)
+        }
+        return saveBoilerplateTemplate(
+            accountId = project.accountId,
+            name = templateName.trim().ifBlank { "${project.name} Blueprint" },
+            stackLabel = stackLabel.trim().uppercase(Locale.US).ifBlank { project.templateType },
+            description = description.trim().ifBlank { "Captured from '${project.name}' (${files.size} files)" },
+            defaultCategory = project.category,
+            defaultContainerProfile = project.containerProfile,
+            defaultVibeMode = project.vibeMode,
+            rawFolders = folders,
+            rawFiles = specs
+        )
+    }
+
+    suspend fun deleteBoilerplateTemplate(templateId: Long) {
+        boilerplateTemplateDao.deleteTemplateById(templateId)
+        logAudit("TEMPLATE", "IDE_USER", "template#$templateId", "INFO", "Deleted boilerplate project template")
+    }
+
+    suspend fun createProjectFromBoilerplateTemplate(
+        accountId: Long,
+        name: String,
+        description: String,
+        templateId: Long,
+        categoryOverride: String? = null,
+        containerOverride: String? = null,
+        vibeOverride: String? = null,
+        tagsCsv: String = ""
+    ): Long? {
+        val rawTemplate = boilerplateTemplateDao.getTemplateById(templateId) ?: return null
+        val parsed = parseBoilerplateTemplate(rawTemplate)
+        val cleanName = name.trim().ifBlank { "${rawTemplate.name} Project" }.take(48)
+        val cleanDesc = description.trim().ifBlank { rawTemplate.description.ifBlank { "Created from ${rawTemplate.name}" } }.take(160)
+        val slug = cleanName.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "sovereign_app" }
+
+        val category = categoryOverride?.takeIf { it.isNotBlank() } ?: rawTemplate.defaultCategory
+        val container = containerOverride?.takeIf { it.isNotBlank() } ?: rawTemplate.defaultContainerProfile
+        val vibe = vibeOverride?.takeIf { it.isNotBlank() } ?: rawTemplate.defaultVibeMode
+
+        val projectId = projectDao.insertProject(
+            WorkspaceProjectEntity(
+                accountId = accountId,
+                name = cleanName,
+                description = cleanDesc,
+                templateType = rawTemplate.stackLabel,
+                category = category,
+                containerProfile = container,
+                vibeMode = vibe,
+                tagsCsv = tagsCsv.trim()
+            )
+        )
+
+        val createdPaths = mutableSetOf<String>()
+        parsed.files.forEach { spec ->
+            val safePath = ZeroTrustGuard.sanitizeRelativePath(spec.path) ?: return@forEach
+            val rendered = spec.content
+                .replace("{{PROJECT_NAME}}", cleanName)
+                .replace("{{PROJECT_SLUG}}", slug)
+            saveFile(projectId, safePath, rendered, actor = "SEED")
+            createdPaths.add(safePath)
+        }
+        // Preserve empty folders explicitly defined in the boilerplate via .gitkeep markers
+        parsed.folders.forEach { folder ->
+            val cleanFolder = ZeroTrustGuard.sanitizeRelativePath(folder.trim('/')) ?: return@forEach
+            val hasFileInFolder = createdPaths.any { it.startsWith("$cleanFolder/") }
+            if (!hasFileInFolder) {
+                saveFile(projectId, "$cleanFolder/.gitkeep", "", actor = "SEED")
+            }
+        }
+        if (createdPaths.isEmpty()) {
+            saveFile(projectId, "README.md", "# $cleanName\n\nProvisioned from template '${rawTemplate.name}'.\n", actor = "SEED")
+        }
+
+        createSnapshot(projectId, "Initial boilerplate scaffold (${rawTemplate.name})", actor = "SYSTEM")
+        insertOperatorMessage(
+            OperatorChatMessageEntity(
+                accountId = accountId,
+                projectId = projectId,
+                senderRole = "OPERATOR",
+                text = "Primary Operator online for **$cleanName** scaffolded from reusable blueprint **${rawTemplate.name}** (`${rawTemplate.stackLabel}` · ${parsed.folders.size} folders · ${parsed.files.size} starter files).",
+                providerLabel = "Aegis Primary Operator",
+                previewReady = createdPaths.any { it.endsWith(".html", ignoreCase = true) }
+            )
+        )
+        logAudit("SANDBOX", "IDE_USER", cleanName, "ALLOW", "Created project from boilerplate '${rawTemplate.name}' (${rawTemplate.stackLabel})")
+        appendCryptoAudit(
+            eventType = "SECURITY_GATE",
+            actor = "IDE_USER",
+            target = cleanName,
+            verdict = "ALLOW",
+            payloadSummary = "Provisioned workspace '$cleanName' from boilerplate template '${rawTemplate.name}' (${rawTemplate.stackLabel})",
+            accountId = accountId,
+            projectId = projectId
+        )
+        return projectId
+    }
+
+    private fun buildTemplateEntity(
+        id: Long = 0L,
+        accountId: Long,
+        name: String,
+        stackLabel: String,
+        description: String,
+        defaultCategory: String,
+        defaultContainerProfile: String,
+        defaultVibeMode: String,
+        folders: List<String>,
+        files: List<BoilerplateFileSpec>,
+        isBuiltIn: Boolean
+    ): ProjectBoilerplateTemplateEntity {
+        val foldersArr = JSONArray().apply { folders.forEach { put(it) } }
+        val filesArr = JSONArray().apply {
+            files.forEach { f ->
+                put(JSONObject().put("path", f.path).put("content", f.content))
+            }
+        }
+        return ProjectBoilerplateTemplateEntity(
+            id = id,
+            accountId = accountId,
+            name = name,
+            stackLabel = stackLabel,
+            description = description,
+            defaultCategory = defaultCategory,
+            defaultContainerProfile = defaultContainerProfile,
+            defaultVibeMode = defaultVibeMode,
+            foldersJson = foldersArr.toString(),
+            filesJson = filesArr.toString(),
+            isBuiltIn = isBuiltIn,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun parseBoilerplateTemplate(entity: ProjectBoilerplateTemplateEntity): ParsedBoilerplateTemplate {
+        val folders = runCatching {
+            val arr = JSONArray(entity.foldersJson)
+            (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+        }.getOrDefault(emptyList())
+        val files = runCatching {
+            val arr = JSONArray(entity.filesJson)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val path = obj.optString("path").trim()
+                if (path.isBlank()) null else BoilerplateFileSpec(path, obj.optString("content"))
+            }
+        }.getOrDefault(emptyList())
+        return ParsedBoilerplateTemplate(entity = entity, folders = folders, files = files)
     }
 
     // --- Containerized Project Tasks ---
@@ -805,7 +1490,10 @@ class SovereignIdeRepository(
      */
     suspend fun ensureEnterpriseSeedData(): Long {
         val existing = accountDao.getAllAccountsOnce()
-        if (existing.isNotEmpty()) return existing.first().id
+        if (existing.isNotEmpty()) {
+            existing.forEach { ensureBuiltInBoilerplateTemplates(it.id) }
+            return existing.first().id
+        }
 
         val personalId = accountDao.insertAccount(
             EnterpriseAccountEntity(
@@ -817,6 +1505,7 @@ class SovereignIdeRepository(
         )
         seedDefaultWorkforceForAccount(personalId)
         seedDefaultOpsForAccount(personalId)
+        ensureBuiltInBoilerplateTemplates(personalId)
         createProject(
             accountId = personalId,
             name = "Aegis Command Web App",
@@ -840,6 +1529,7 @@ class SovereignIdeRepository(
         )
         seedDefaultWorkforceForAccount(enterpriseId)
         seedDefaultOpsForAccount(enterpriseId)
+        ensureBuiltInBoilerplateTemplates(enterpriseId)
         createProject(
             accountId = enterpriseId,
             name = "Enterprise Ops Portal",

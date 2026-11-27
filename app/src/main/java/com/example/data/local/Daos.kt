@@ -304,6 +304,9 @@ interface CryptoAuditLedgerDao {
     @Query("SELECT * FROM crypto_audit_ledger ORDER BY sequenceNumber DESC LIMIT 300")
     fun observeLedger(): Flow<List<CryptoAuditLedgerEntity>>
 
+    @Query("SELECT COUNT(*) FROM crypto_audit_ledger")
+    fun observeEntryCount(): Flow<Int>
+
     @Query("SELECT * FROM crypto_audit_ledger ORDER BY sequenceNumber ASC")
     suspend fun getAllOrderedAsc(): List<CryptoAuditLedgerEntity>
 
@@ -313,8 +316,17 @@ interface CryptoAuditLedgerDao {
     @Query("SELECT COUNT(*) FROM crypto_audit_ledger")
     suspend fun getEntryCount(): Int
 
+    @Query("SELECT COALESCE(SUM(LENGTH(payloadSummary) + LENGTH(actor) + LENGTH(target) + LENGTH(entryHash) + LENGTH(previousEntryHash) + LENGTH(payloadSha256) + 128), 0) FROM crypto_audit_ledger")
+    suspend fun getEstimatedBytes(): Long
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEntry(entry: CryptoAuditLedgerEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntries(entries: List<CryptoAuditLedgerEntity>)
+
+    @Query("DELETE FROM crypto_audit_ledger")
+    suspend fun deleteAllEntries()
 }
 
 @Dao
@@ -335,5 +347,20 @@ interface WorkspaceTaskDao {
     suspend fun deleteTaskById(taskId: Long)
 }
 
+@Dao
+interface ProjectBoilerplateTemplateDao {
+    @Query("SELECT * FROM project_boilerplate_templates WHERE accountId = :accountId ORDER BY isBuiltIn ASC, updatedAt DESC")
+    fun observeTemplatesForAccount(accountId: Long): Flow<List<ProjectBoilerplateTemplateEntity>>
 
+    @Query("SELECT * FROM project_boilerplate_templates WHERE accountId = :accountId ORDER BY isBuiltIn ASC, updatedAt DESC")
+    suspend fun getTemplatesForAccountOnce(accountId: Long): List<ProjectBoilerplateTemplateEntity>
 
+    @Query("SELECT * FROM project_boilerplate_templates WHERE id = :templateId LIMIT 1")
+    suspend fun getTemplateById(templateId: Long): ProjectBoilerplateTemplateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTemplate(template: ProjectBoilerplateTemplateEntity): Long
+
+    @Query("DELETE FROM project_boilerplate_templates WHERE id = :templateId")
+    suspend fun deleteTemplateById(templateId: Long)
+}

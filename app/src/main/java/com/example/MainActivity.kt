@@ -102,6 +102,8 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val cryptoLedger by viewModel.cryptoLedger.collectAsStateWithLifecycle()
     val ledgerVerification by viewModel.ledgerVerification.collectAsStateWithLifecycle()
+    val ledgerStorageMetrics by viewModel.ledgerStorageMetrics.collectAsStateWithLifecycle()
+    val boilerplateTemplates by viewModel.boilerplateTemplates.collectAsStateWithLifecycle()
     val projectTasks by viewModel.projectTasks.collectAsStateWithLifecycle()
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
     val vaultAuthError by viewModel.vaultAuthError.collectAsStateWithLifecycle()
@@ -130,6 +132,11 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val isOpsBusy by viewModel.isOpsBusy.collectAsStateWithLifecycle()
     val opsLiveStatus by viewModel.opsLiveStatus.collectAsStateWithLifecycle()
     val runtimeAssets by viewModel.runtimeAssets.collectAsStateWithLifecycle()
+    val ggufScanResult by viewModel.ggufScanResult.collectAsStateWithLifecycle()
+    val detectedGgufModels by viewModel.detectedGgufModels.collectAsStateWithLifecycle()
+    val activeBridgeModel by viewModel.activeBridgeModel.collectAsStateWithLifecycle()
+    val modelSwitchHistory by viewModel.modelSwitchHistory.collectAsStateWithLifecycle()
+    val isScanningGgufFolder by viewModel.isScanningGgufFolder.collectAsStateWithLifecycle()
     val aiTraces by viewModel.aiTraces.collectAsStateWithLifecycle()
     val backupExports by viewModel.backupExports.collectAsStateWithLifecycle()
     val isRuntimeBusy by viewModel.isRuntimeBusy.collectAsStateWithLifecycle()
@@ -218,6 +225,13 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
         uri?.let { viewModel.exportProjectZipToUri(it) }
     }
 
+    // Zero-permission SAF document creator for Cryptographic Audit Ledger Archive & Prune/Wipe ZIP
+    val ledgerArchiveZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        uri?.let { viewModel.executeLedgerArchiveToUri(it) }
+    }
+
     // Zero-permission SAF multi-file picker for direct .gguf, .py, and runtime script upload
     val runtimeAssetUploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -230,6 +244,13 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
         treeUri?.let { viewModel.bindSamsungBackupFolder(it) }
+    }
+
+    // Zero-permission SAF folder picker for local .gguf models directory
+    val ggufModelsFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        treeUri?.let { viewModel.bindGgufModelsFolder(it) }
     }
 
     val activeAccount = accounts.find { it.id == selectedAccountId }
@@ -305,12 +326,20 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             previewHtml = previewHtml,
                             previewConsole = previewConsole,
                             settings = settings,
+                            detectedGgufModels = detectedGgufModels,
+                            activeBridgeModel = activeBridgeModel,
                             isBusy = isOperatorBusy,
+                            onSelectGgufModel = viewModel::selectGgufModelForBridge,
+                            onToggleGgufAutoSwitch = viewModel::setGgufAutoSwitch,
                             onSelectAccount = viewModel::selectAccount,
                             onSelectProject = viewModel::selectProject,
                             onCreateProject = viewModel::createProject,
                             onCreateContainerizedProject = { name, desc, tmpl, cat, container, vibe ->
                                 viewModel.createProject(name, desc, tmpl, cat, container, vibe)
+                            },
+                            boilerplateTemplates = boilerplateTemplates,
+                            onCreateProjectFromTemplate = { name, desc, tmplId, cat, container, vibe ->
+                                viewModel.createProjectFromBoilerplateTemplate(name, desc, tmplId, cat, container, vibe)
                             },
                             onSelectVibeMode = viewModel::setActiveProjectVibeMode,
                             onUpdateProjectContainer = viewModel::updateActiveProjectContainer,
@@ -346,6 +375,10 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             webServerLive = webState.isRunning,
                             onSelectProject = viewModel::selectProject,
                             onCreateProject = viewModel::createProject,
+                            boilerplateTemplates = boilerplateTemplates,
+                            onCreateProjectFromTemplate = { name, desc, tmplId, cat, container, vibe ->
+                                viewModel.createProjectFromBoilerplateTemplate(name, desc, tmplId, cat, container, vibe)
+                            },
                             onOpenFile = viewModel::openFile,
                             onCreateFile = viewModel::createNewFile,
                             onDeleteFile = viewModel::deleteFile,
@@ -412,6 +445,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                         IdeDestination.ENTERPRISE -> EnterpriseStudioScreen(
                             accounts = accounts,
                             activeAccount = activeAccount,
+                            projects = projects,
                             activeProject = activeProject,
                             workforce = workforce,
                             settings = settings,
@@ -419,7 +453,14 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             auditLogs = auditLogs,
                             cryptoLedger = cryptoLedger,
                             ledgerVerification = ledgerVerification,
+                            ledgerStorageMetrics = ledgerStorageMetrics,
+                            boilerplateTemplates = boilerplateTemplates,
                             runtimeAssets = runtimeAssets,
+                            ggufScanResult = ggufScanResult,
+                            detectedGgufModels = detectedGgufModels,
+                            activeBridgeModel = activeBridgeModel,
+                            modelSwitchHistory = modelSwitchHistory,
+                            isScanningGgufFolder = isScanningGgufFolder,
                             aiTraces = aiTraces,
                             backupExports = backupExports,
                             isRuntimeBusy = isRuntimeBusy,
@@ -438,6 +479,10 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onUpdateWorkforceAgent = viewModel::updateWorkforceAgent,
                             onToggleWorkforceAgent = viewModel::toggleWorkforceAgent,
                             onDeleteWorkforceAgent = viewModel::deleteWorkforceAgent,
+                            onPickGgufFolder = { ggufModelsFolderLauncher.launch(null) },
+                            onRescanGgufFolder = { viewModel.rescanGgufFolder() },
+                            onSelectGgufModel = viewModel::selectGgufModelForBridge,
+                            onToggleGgufAutoSwitch = viewModel::setGgufAutoSwitch,
                             onUploadLocalRuntimeFiles = { runtimeAssetUploadLauncher.launch(arrayOf("*/*")) },
                             onActivateRuntimeAsset = viewModel::activateRuntimeAsset,
                             onDeleteRuntimeAsset = viewModel::deleteRuntimeAsset,
@@ -461,11 +506,20 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onDeleteGitHubAccount = viewModel::deleteGitHubAccount,
                             onVerifyGitHubAccount = viewModel::verifyGitHubAccount,
                             onAssignGitHubAccountToProject = viewModel::assignGitHubAccountToActiveProject,
+                            onAssignGitHubAccountForProject = viewModel::assignGitHubAccountToProject,
+                            onReEncryptAllTokens = viewModel::reEncryptAllStoredTokens,
                             onSaveGithubConfig = viewModel::saveGithubConfig,
                             onVerifyGithub = viewModel::verifyGitHubConnection,
                             onPullGithub = viewModel::pullFromGitHub,
                             onPushGithub = viewModel::pushToGitHub,
                             onTriggerWebhook = viewModel::saveAndTriggerWebhook,
+                            onSaveBoilerplateTemplate = viewModel::saveBoilerplateTemplate,
+                            onCaptureActiveProjectAsTemplate = viewModel::saveActiveProjectAsBoilerplateTemplate,
+                            onDeleteBoilerplateTemplate = viewModel::deleteBoilerplateTemplate,
+                            onLaunchProjectFromTemplate = { name, desc, tmplId ->
+                                viewModel.createProjectFromBoilerplateTemplate(name, desc, tmplId)
+                                currentDestination = IdeDestination.OPERATOR
+                            },
                             onUpdateDesign = viewModel::updateDesignCustomization,
                             onSetAirGap = viewModel::setAirGapEnforced,
                             onSetAllowLanLlm = viewModel::setAllowLanLlm,
@@ -480,6 +534,23 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             },
                             onClearAuditLogs = viewModel::clearAuditLogs,
                             onVerifyCryptoLedger = viewModel::verifyCryptoLedgerIntegrity,
+                            onArchiveLedgerOnly = {
+                                viewModel.prepareLedgerArchiveAction(mode = "ARCHIVE_ONLY")
+                                ledgerArchiveZipLauncher.launch("aegis_crypto_ledger_archive_${System.currentTimeMillis()}.zip")
+                            },
+                            onArchiveAndPruneLedger = { keepLatest ->
+                                viewModel.prepareLedgerArchiveAction(mode = "ARCHIVE_AND_PRUNE", keepLatestCount = keepLatest)
+                                ledgerArchiveZipLauncher.launch("aegis_crypto_ledger_pruned_${System.currentTimeMillis()}.zip")
+                            },
+                            onArchiveAndWipeLedger = { clearSec, clearTraces ->
+                                viewModel.prepareLedgerArchiveAction(
+                                    mode = "ARCHIVE_AND_WIPE",
+                                    clearSecurityLogs = clearSec,
+                                    clearAiTraces = clearTraces
+                                )
+                                ledgerArchiveZipLauncher.launch("aegis_crypto_ledger_prewipe_${System.currentTimeMillis()}.zip")
+                            },
+                            onDirectWipeLedger = viewModel::secureWipeCryptoLedgerDirect,
                             onSetupVaultPassphrase = viewModel::setupOrUpdateVaultPassphrase,
                             onUpdateVaultLockPolicy = viewModel::updateVaultLockPolicy,
                             onLockVaultNow = viewModel::lockVaultNow

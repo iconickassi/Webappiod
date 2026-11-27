@@ -48,10 +48,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.repository.ParsedBoilerplateTemplate
 import com.example.ui.theme.DiffAddBg
 import com.example.ui.theme.DiffAddInk
 import com.example.ui.theme.DiffDelBg
 import com.example.ui.theme.DiffDelInk
+import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
@@ -207,11 +209,14 @@ fun SandboxedWebPreview(
 fun NewProjectDialog(
     onDismiss: () -> Unit,
     onCreate: (name: String, description: String, templateType: String) -> Unit,
-    onCreateContainerized: ((name: String, description: String, templateType: String, category: String, containerProfile: String, vibeMode: String) -> Unit)? = null
+    onCreateContainerized: ((name: String, description: String, templateType: String, category: String, containerProfile: String, vibeMode: String) -> Unit)? = null,
+    boilerplateTemplates: List<ParsedBoilerplateTemplate> = emptyList(),
+    onCreateFromTemplate: ((name: String, description: String, templateId: Long, category: String, containerProfile: String, vibeMode: String) -> Unit)? = null
 ) {
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var template by remember { mutableStateOf("WEB_APP") }
+    var selectedBoilerplateId by remember { mutableStateOf<Long?>(null) }
     var category by remember { mutableStateOf("WEB_APP") }
     var containerProfile by remember { mutableStateOf("STRICT_SANDBOX") }
     var vibeMode by remember { mutableStateOf("VIBE_BUILDER") }
@@ -269,15 +274,50 @@ fun NewProjectDialog(
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Starter Template", style = MaterialTheme.typography.labelMedium)
+                if (boilerplateTemplates.isNotEmpty() && onCreateFromTemplate != null) {
+                    Text("Saved Stack Boilerplate Blueprints", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        boilerplateTemplates.forEach { bp ->
+                            val isSelected = selectedBoilerplateId == bp.entity.id
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedBoilerplateId = if (isSelected) null else bp.entity.id
+                                    if (!isSelected) {
+                                        category = bp.entity.defaultCategory
+                                        containerProfile = bp.entity.defaultContainerProfile
+                                        vibeMode = bp.entity.defaultVibeMode
+                                    }
+                                },
+                                label = { Text(bp.entity.name, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("new_project_boilerplate_${bp.entity.id}")
+                            )
+                        }
+                    }
+                    boilerplateTemplates.find { it.entity.id == selectedBoilerplateId }?.let { chosen ->
+                        Text(
+                            "${chosen.entity.stackLabel} · ${chosen.folders.size} folder(s) · ${chosen.files.size} starter file(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = ElectricCyan
+                        )
+                    }
+                }
+                Text("Quick Starter", style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     templates.forEach { (id, label) ->
                         FilterChip(
-                            selected = template == id,
-                            onClick = { template = id },
+                            selected = selectedBoilerplateId == null && template == id,
+                            onClick = {
+                                selectedBoilerplateId = null
+                                template = id
+                            },
                             label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
@@ -327,10 +367,17 @@ fun NewProjectDialog(
             Button(
                 onClick = {
                     if (name.isNotBlank()) {
-                        if (onCreateContainerized != null) {
-                            onCreateContainerized(name, description, template, category, containerProfile, vibeMode)
-                        } else {
-                            onCreate(name, description, template)
+                        val bpId = selectedBoilerplateId
+                        when {
+                            bpId != null && onCreateFromTemplate != null -> {
+                                onCreateFromTemplate(name, description, bpId, category, containerProfile, vibeMode)
+                            }
+                            onCreateContainerized != null -> {
+                                onCreateContainerized(name, description, template, category, containerProfile, vibeMode)
+                            }
+                            else -> {
+                                onCreate(name, description, template)
+                            }
                         }
                         onDismiss()
                     }

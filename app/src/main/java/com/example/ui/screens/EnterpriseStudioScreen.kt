@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
@@ -43,10 +46,12 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -82,13 +87,22 @@ import com.example.data.local.WorkspaceSnapshotEntity
 import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.ReasoningEffortLevel
 import com.example.data.preferences.SovereignSettings
+import com.example.data.repository.BoilerplateFileSpec
+import com.example.data.repository.LedgerStorageMetrics
 import com.example.data.repository.LedgerVerificationReport
+import com.example.data.repository.ParsedBoilerplateTemplate
+import com.example.engine.ai.DetectedGgufModel
+import com.example.engine.ai.GgufScanResult
+import com.example.engine.ai.ModelSwitchEvent
 import com.example.engine.integrations.GitHubRepoSummary
 import com.example.engine.security.SovereignCryptoVault
 import com.example.ui.components.AiEngineAndUploadPanel
 import com.example.ui.components.AiTracingAndBackupsPanel
+import com.example.ui.components.BoilerplateTemplatesStudioPanel
 import com.example.ui.components.DesignStudioPanel
 import com.example.ui.components.GitHubAccountEditorDialog
+import com.example.ui.components.LedgerArchivePruneDialog
+import com.example.ui.components.LedgerSecureWipeDialog
 import com.example.ui.components.SovereignCard
 import com.example.ui.components.StatusBeaconPill
 import com.example.ui.theme.AmberSignal
@@ -103,6 +117,7 @@ import java.util.Locale
 
 private enum class EnterpriseSection(val label: String) {
     AI_ENGINE_UPLOAD("AI Engine & .gguf/.py"),
+    BOILERPLATE_TEMPLATES("Templates & Stacks"),
     TRACING_BACKUPS("Thinking & 6h Backups"),
     ORG_WORKFORCE("Accounts & Agents"),
     GITHUB_DEPLOY("GitHub & Deploy"),
@@ -114,6 +129,7 @@ private enum class EnterpriseSection(val label: String) {
 fun EnterpriseStudioScreen(
     accounts: List<EnterpriseAccountEntity>,
     activeAccount: EnterpriseAccountEntity?,
+    projects: List<WorkspaceProjectEntity>,
     activeProject: WorkspaceProjectEntity?,
     workforce: List<WorkforceAgentEntity>,
     settings: SovereignSettings,
@@ -121,7 +137,14 @@ fun EnterpriseStudioScreen(
     auditLogs: List<SecurityAuditEntity>,
     cryptoLedger: List<CryptoAuditLedgerEntity>,
     ledgerVerification: LedgerVerificationReport?,
+    ledgerStorageMetrics: LedgerStorageMetrics,
+    boilerplateTemplates: List<ParsedBoilerplateTemplate>,
     runtimeAssets: List<LocalRuntimeAssetEntity>,
+    ggufScanResult: GgufScanResult?,
+    detectedGgufModels: List<DetectedGgufModel>,
+    activeBridgeModel: DetectedGgufModel?,
+    modelSwitchHistory: List<ModelSwitchEvent>,
+    isScanningGgufFolder: Boolean,
     aiTraces: List<AiTraceEventEntity>,
     backupExports: List<BackupExportRecordEntity>,
     isRuntimeBusy: Boolean,
@@ -140,6 +163,10 @@ fun EnterpriseStudioScreen(
     onUpdateWorkforceAgent: (WorkforceAgentEntity) -> Unit,
     onToggleWorkforceAgent: (WorkforceAgentEntity) -> Unit,
     onDeleteWorkforceAgent: (WorkforceAgentEntity) -> Unit,
+    onPickGgufFolder: () -> Unit,
+    onRescanGgufFolder: () -> Unit,
+    onSelectGgufModel: (DetectedGgufModel) -> Unit,
+    onToggleGgufAutoSwitch: (Boolean) -> Unit,
     onUploadLocalRuntimeFiles: () -> Unit,
     onActivateRuntimeAsset: (LocalRuntimeAssetEntity) -> Unit,
     onDeleteRuntimeAsset: (Long) -> Unit,
@@ -174,11 +201,17 @@ fun EnterpriseStudioScreen(
     onDeleteGitHubAccount: (Long) -> Unit,
     onVerifyGitHubAccount: (GitHubAccountEntity) -> Unit,
     onAssignGitHubAccountToProject: (Long?) -> Unit,
+    onAssignGitHubAccountForProject: (Long, Long?) -> Unit,
+    onReEncryptAllTokens: () -> Unit,
     onSaveGithubConfig: (String, String, Boolean) -> Unit,
     onVerifyGithub: () -> Unit,
     onPullGithub: (String, String) -> Unit,
     onPushGithub: (String, String, String) -> Unit,
     onTriggerWebhook: (String) -> Unit,
+    onSaveBoilerplateTemplate: (Long, String, String, String, String, String, String, List<String>, List<BoilerplateFileSpec>) -> Unit,
+    onCaptureActiveProjectAsTemplate: (String, String, String) -> Unit,
+    onDeleteBoilerplateTemplate: (Long) -> Unit,
+    onLaunchProjectFromTemplate: (String, String, Long) -> Unit,
     onUpdateDesign: (DesignCustomization) -> Unit,
     onSetAirGap: (Boolean) -> Unit,
     onSetAllowLanLlm: (Boolean) -> Unit,
@@ -190,6 +223,10 @@ fun EnterpriseStudioScreen(
     onExportZip: () -> Unit,
     onClearAuditLogs: () -> Unit,
     onVerifyCryptoLedger: () -> Unit,
+    onArchiveLedgerOnly: () -> Unit,
+    onArchiveAndPruneLedger: (Int) -> Unit,
+    onArchiveAndWipeLedger: (Boolean, Boolean) -> Unit,
+    onDirectWipeLedger: (Boolean, Boolean) -> Unit,
     onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
     onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
     onLockVaultNow: () -> Unit,
@@ -217,6 +254,7 @@ fun EnterpriseStudioScreen(
                 EnterpriseSection.entries.forEach { sec ->
                     val icon = when (sec) {
                         EnterpriseSection.AI_ENGINE_UPLOAD -> Icons.Default.Memory
+                        EnterpriseSection.BOILERPLATE_TEMPLATES -> Icons.Default.CreateNewFolder
                         EnterpriseSection.TRACING_BACKUPS -> Icons.Default.Psychology
                         EnterpriseSection.ORG_WORKFORCE -> Icons.Default.Groups
                         EnterpriseSection.GITHUB_DEPLOY -> Icons.Default.Hub
@@ -244,11 +282,33 @@ fun EnterpriseStudioScreen(
                             AiEngineAndUploadPanel(
                                 settings = settings,
                                 runtimeAssets = runtimeAssets,
+                                ggufScanResult = ggufScanResult,
+                                detectedGgufModels = detectedGgufModels,
+                                activeBridgeModel = activeBridgeModel,
+                                modelSwitchHistory = modelSwitchHistory,
+                                isScanningGgufFolder = isScanningGgufFolder,
                                 isRuntimeBusy = isRuntimeBusy,
+                                onPickGgufFolder = onPickGgufFolder,
+                                onRescanGgufFolder = onRescanGgufFolder,
+                                onSelectGgufModel = onSelectGgufModel,
+                                onToggleGgufAutoSwitch = onToggleGgufAutoSwitch,
                                 onUploadLocalRuntimeFiles = onUploadLocalRuntimeFiles,
                                 onActivateRuntimeAsset = onActivateRuntimeAsset,
                                 onDeleteRuntimeAsset = onDeleteRuntimeAsset,
                                 onSaveHeavyAiControls = onSaveHeavyAiControls
+                            )
+                        }
+                    }
+
+                    EnterpriseSection.BOILERPLATE_TEMPLATES -> {
+                        item {
+                            BoilerplateTemplatesStudioPanel(
+                                activeProject = activeProject,
+                                templates = boilerplateTemplates,
+                                onSaveTemplate = onSaveBoilerplateTemplate,
+                                onCaptureActiveProjectAsTemplate = onCaptureActiveProjectAsTemplate,
+                                onDeleteTemplate = onDeleteBoilerplateTemplate,
+                                onLaunchProjectFromTemplate = onLaunchProjectFromTemplate
                             )
                         }
                     }
@@ -417,6 +477,7 @@ fun EnterpriseStudioScreen(
                         item {
                             GitHubAndDeploySection(
                                 enterpriseAccountId = activeAccount?.id ?: 1L,
+                                projects = projects,
                                 activeProject = activeProject,
                                 settings = settings,
                                 githubAccounts = githubAccounts,
@@ -427,6 +488,8 @@ fun EnterpriseStudioScreen(
                                 onDeleteGitHubAccount = onDeleteGitHubAccount,
                                 onVerifyGitHubAccount = onVerifyGitHubAccount,
                                 onAssignGitHubAccountToProject = onAssignGitHubAccountToProject,
+                                onAssignGitHubAccountForProject = onAssignGitHubAccountForProject,
+                                onReEncryptAllTokens = onReEncryptAllTokens,
                                 onPullGithub = onPullGithub,
                                 onPushGithub = onPushGithub,
                                 onTriggerWebhook = onTriggerWebhook,
@@ -453,6 +516,7 @@ fun EnterpriseStudioScreen(
                                 auditLogs = auditLogs,
                                 cryptoLedger = cryptoLedger,
                                 ledgerVerification = ledgerVerification,
+                                ledgerStorageMetrics = ledgerStorageMetrics,
                                 discoveredModels = discoveredModels,
                                 discoveryStatus = discoveryStatus,
                                 onSetAirGap = onSetAirGap,
@@ -463,6 +527,10 @@ fun EnterpriseStudioScreen(
                                 onRestoreSnapshot = onRestoreSnapshot,
                                 onClearAuditLogs = onClearAuditLogs,
                                 onVerifyCryptoLedger = onVerifyCryptoLedger,
+                                onArchiveLedgerOnly = onArchiveLedgerOnly,
+                                onArchiveAndPruneLedger = onArchiveAndPruneLedger,
+                                onArchiveAndWipeLedger = onArchiveAndWipeLedger,
+                                onDirectWipeLedger = onDirectWipeLedger,
                                 onSetupVaultPassphrase = onSetupVaultPassphrase,
                                 onUpdateVaultLockPolicy = onUpdateVaultLockPolicy,
                                 onLockVaultNow = onLockVaultNow
@@ -501,6 +569,7 @@ fun EnterpriseStudioScreen(
 @Composable
 private fun GitHubAndDeploySection(
     enterpriseAccountId: Long,
+    projects: List<WorkspaceProjectEntity>,
     activeProject: WorkspaceProjectEntity?,
     settings: SovereignSettings,
     githubAccounts: List<GitHubAccountEntity>,
@@ -511,6 +580,8 @@ private fun GitHubAndDeploySection(
     onDeleteGitHubAccount: (Long) -> Unit,
     onVerifyGitHubAccount: (GitHubAccountEntity) -> Unit,
     onAssignGitHubAccountToProject: (Long?) -> Unit,
+    onAssignGitHubAccountForProject: (Long, Long?) -> Unit,
+    onReEncryptAllTokens: () -> Unit,
     onPullGithub: (String, String) -> Unit,
     onPushGithub: (String, String, String) -> Unit,
     onTriggerWebhook: (String) -> Unit,
@@ -519,12 +590,19 @@ private fun GitHubAndDeploySection(
 ) {
     var showGitHubDialog by remember { mutableStateOf(false) }
     var editingGitHubAccount by remember { mutableStateOf<GitHubAccountEntity?>(null) }
+    var providerFilter by remember { mutableStateOf("ALL") }
     var repoSlug by remember(activeProject?.githubRepo) { mutableStateOf(activeProject?.githubRepo.orEmpty()) }
     var branch by remember(activeProject?.githubBranch) { mutableStateOf(activeProject?.githubBranch?.ifBlank { "main" } ?: "main") }
     var commitMsg by remember { mutableStateOf("Aegis Operator commit from Samsung mobile IDE") }
     var webhookUrl by remember(settings.webhookDeployUrl) { mutableStateOf(settings.webhookDeployUrl) }
 
     val assignedAccount = githubAccounts.find { it.id == activeProject?.assignedGithubAccountId }
+    val sealedCount = remember(githubAccounts) {
+        githubAccounts.count { SovereignCryptoVault.isEncrypted(it.personalAccessToken) }
+    }
+    val filteredAccounts = remember(githubAccounts, providerFilter) {
+        if (providerFilter == "ALL") githubAccounts else githubAccounts.filter { it.providerType.equals(providerFilter, ignoreCase = true) }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // Multi-Account GitHub Vault
@@ -566,6 +644,57 @@ private fun GitHubAndDeploySection(
 
             Spacer(Modifier.height(10.dp))
 
+            // Hardware Keystore Token Encryption Status Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.background)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Key, contentDescription = null, tint = SovereignEmerald, modifier = Modifier.size(16.dp))
+                    Text(
+                        "Hardware Keystore Vault: $sealedCount/${githubAccounts.size} Git PAT(s) AES-256-GCM sealed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                OutlinedButton(
+                    onClick = onReEncryptAllTokens,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("reseal_git_tokens_button")
+                ) {
+                    Text("Verify / Re-Seal", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            if (githubAccounts.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("ALL", "GITHUB", "GITLAB", "GITEA", "FORGEJO", "BITBUCKET", "CUSTOM_GIT").forEach { provider ->
+                        FilterChip(
+                            selected = providerFilter == provider,
+                            onClick = { providerFilter = provider },
+                            label = { Text(provider.replace('_', ' '), style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("git_provider_filter_$provider")
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
             if (githubAccounts.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -576,14 +705,20 @@ private fun GitHubAndDeploySection(
                         .padding(12.dp)
                 ) {
                     Text(
-                        "0 GitHub accounts connected (Zero-Trust clean slate). Tap 'Add Account' to add 1, 5, or more separate GitHub accounts (Personal, Work, Client A, Client B, Org Prod) with per-account egress locks.",
+                        "0 Git provider accounts connected (Zero-Trust clean slate). Tap 'Add Account' to store encrypted tokens for GitHub, GitLab, Gitea, Forgejo, Bitbucket, or custom Git hosts with per-account egress locks.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            } else if (filteredAccounts.isEmpty()) {
+                Text(
+                    "No accounts match the $providerFilter filter.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    githubAccounts.forEach { acc ->
+                    filteredAccounts.forEach { acc ->
                         val isAssignedToActive = activeProject?.assignedGithubAccountId == acc.id
                         val statusColor = when {
                             !acc.allowEgress -> AmberSignal
@@ -828,6 +963,74 @@ private fun GitHubAndDeploySection(
             }
         }
 
+        // Per-Project Git Credential Routing Matrix
+        if (projects.isNotEmpty()) {
+            SovereignCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Per-Project Agent Git Credential Matrix (${projects.size})", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Assign each workspace its dedicated encrypted Git account. When you switch projects, Autonomous Agent & DevOps services automatically load only that project's bound credentials.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    projects.forEach { proj ->
+                        val projGit = githubAccounts.find { it.id == proj.assignedGithubAccountId }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .background(MaterialTheme.colorScheme.background)
+                                .border(
+                                    width = if (proj.id == activeProject?.id) 1.5.dp else 1.dp,
+                                    color = if (proj.id == activeProject?.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = MaterialTheme.shapes.small
+                                )
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(proj.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${proj.category} · ${proj.containerProfile}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                StatusBeaconPill(
+                                    label = projGit?.let { "${it.providerType}: ${it.label}" } ?: "LOCAL ONLY",
+                                    accentColor = if (projGit != null) SovereignEmerald else AmberSignal
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = proj.assignedGithubAccountId == null,
+                                    onClick = { onAssignGitHubAccountForProject(proj.id, null) },
+                                    label = { Text("Local Only", style = MaterialTheme.typography.labelSmall) }
+                                )
+                                githubAccounts.forEach { acc ->
+                                    FilterChip(
+                                        selected = proj.assignedGithubAccountId == acc.id,
+                                        onClick = { onAssignGitHubAccountForProject(proj.id, acc.id) },
+                                        label = { Text("${acc.label} (${acc.providerType})", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Deploy Webhooks & Desktop Handoff Portability
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -883,6 +1086,7 @@ private fun ZeroTrustAndLlmSection(
     auditLogs: List<SecurityAuditEntity>,
     cryptoLedger: List<CryptoAuditLedgerEntity>,
     ledgerVerification: LedgerVerificationReport?,
+    ledgerStorageMetrics: LedgerStorageMetrics,
     discoveredModels: List<String>,
     discoveryStatus: String?,
     onSetAirGap: (Boolean) -> Unit,
@@ -893,6 +1097,10 @@ private fun ZeroTrustAndLlmSection(
     onRestoreSnapshot: (Long) -> Unit,
     onClearAuditLogs: () -> Unit,
     onVerifyCryptoLedger: () -> Unit,
+    onArchiveLedgerOnly: () -> Unit,
+    onArchiveAndPruneLedger: (Int) -> Unit,
+    onArchiveAndWipeLedger: (Boolean, Boolean) -> Unit,
+    onDirectWipeLedger: (Boolean, Boolean) -> Unit,
     onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
     onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
     onLockVaultNow: () -> Unit
@@ -907,6 +1115,8 @@ private fun ZeroTrustAndLlmSection(
     var vaultPass1 by remember { mutableStateOf("") }
     var vaultPass2 by remember { mutableStateOf("") }
     var ledgerFilter by remember { mutableStateOf("ALL") }
+    var showArchivePruneDialog by remember { mutableStateOf(false) }
+    var showSecureWipeDialog by remember { mutableStateOf(false) }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1196,11 +1406,79 @@ private fun ZeroTrustAndLlmSection(
                 }
             }
             Spacer(Modifier.height(8.dp))
+
+            // Ledger Storage Quota & Manual Maintenance Panel
+            val storageTint = when {
+                ledgerStorageMetrics.isOverLimit -> CrimsonLock
+                ledgerStorageMetrics.isNearLimit -> AmberSignal
+                else -> SovereignEmerald
+            }
+            val storageLabel = when {
+                ledgerStorageMetrics.isOverLimit -> "LIMIT REACHED"
+                ledgerStorageMetrics.isNearLimit -> "NEAR LIMIT"
+                else -> "HEALTHY"
+            }
+            val usedKb = (ledgerStorageMetrics.estimatedBytes / 1024L).coerceAtLeast(if (ledgerStorageMetrics.totalEntries > 0) 1L else 0L)
+            val limitKb = (ledgerStorageMetrics.softLimitBytes / 1024L).coerceAtLeast(1L)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.background)
+                    .border(1.dp, storageTint.copy(alpha = 0.45f), MaterialTheme.shapes.small)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Local Storage: ${ledgerStorageMetrics.totalEntries} / ${ledgerStorageMetrics.softLimitEntries} blocks · ~${usedKb} KB / ${limitKb} KB",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    StatusBeaconPill(storageLabel, storageTint)
+                }
+                LinearProgressIndicator(
+                    progress = { ledgerStorageMetrics.usageRatio.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(MaterialTheme.shapes.small),
+                    color = storageTint,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { showArchivePruneDialog = true },
+                        enabled = cryptoLedger.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).testTag("archive_prune_ledger_button")
+                    ) {
+                        Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Archive & Prune", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Button(
+                        onClick = { showSecureWipeDialog = true },
+                        enabled = cryptoLedger.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonLock),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).testTag("secure_wipe_ledger_button")
+                    ) {
+                        Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Secure Wipe", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("ALL", "AGENT_ACTION", "FILE_CHANGE", "MODEL_INTERACTION", "GIT_CREDENTIAL", "AUTH_VAULT", "BACKUP_EXPORT").forEach { kind ->
+                listOf("ALL", "LEDGER_CHECKPOINT", "AGENT_ACTION", "FILE_CHANGE", "MODEL_INTERACTION", "GIT_CREDENTIAL", "AUTH_VAULT", "BACKUP_EXPORT").forEach { kind ->
                     FilterChip(
                         selected = ledgerFilter == kind,
                         onClick = { ledgerFilter = kind },
@@ -1295,6 +1573,24 @@ private fun ZeroTrustAndLlmSection(
                 }
             }
         }
+    }
+
+    if (showArchivePruneDialog) {
+        LedgerArchivePruneDialog(
+            metrics = ledgerStorageMetrics,
+            onDismiss = { showArchivePruneDialog = false },
+            onArchiveOnly = onArchiveLedgerOnly,
+            onArchiveAndPrune = onArchiveAndPruneLedger
+        )
+    }
+
+    if (showSecureWipeDialog) {
+        LedgerSecureWipeDialog(
+            metrics = ledgerStorageMetrics,
+            onDismiss = { showSecureWipeDialog = false },
+            onArchiveThenWipe = onArchiveAndWipeLedger,
+            onDirectWipe = onDirectWipeLedger
+        )
     }
 }
 

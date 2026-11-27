@@ -59,7 +59,8 @@ interface AiOperatorRepository {
 
 class AutonomousAgentEngine(
     private val repository: SovereignIdeRepository,
-    private val llmClient: LocalLlmClient
+    private val llmClient: LocalLlmClient,
+    private val modelBridge: LocalLlmModelBridge? = null
 ) : AiOperatorRepository {
 
     override suspend fun executeOperatorCommand(
@@ -118,10 +119,74 @@ class AutonomousAgentEngine(
             }
         }
 
+        val activeProject = repository.getProjectById(projectId)
+        val activeGitCredential = repository.resolveGitHubAccountForProject(
+            enterpriseAccountId = accountId,
+            projectId = projectId,
+            instructionHint = if (wantsAccountBind) trimmedPrompt else null
+        )
+        val isGitOrOpsIntent = lowerPrompt.contains("git") || lowerPrompt.contains("repo") ||
+            lowerPrompt.contains("push") || lowerPrompt.contains("pull") || lowerPrompt.contains("pr") ||
+            lowerPrompt.contains("deploy") || lowerPrompt.contains("ci/cd") || lowerPrompt.contains("workflow") ||
+            lowerPrompt.contains("devops")
+
+        val resolvedModel = modelBridge?.resolveModelForAgentStep(
+            accountId = accountId,
+            prompt = trimmedPrompt,
+            vibeMode = activeProject?.vibeMode ?: "PRODUCTION_ENGINEER",
+            settings = settings
+        )
+        val effectiveSettings = resolvedModel?.effectiveSettings ?: settings
+        val bridgeSteps = mutableListOf<String>()
+        if (activeGitCredential != null && (isGitOrOpsIntent || wantsAccountBind)) {
+            val handle = activeGitCredential.verifiedLogin.ifBlank { activeGitCredential.username.ifBlank { "configured" } }
+            val badge = com.example.engine.security.SovereignCryptoVault.tokenProtectionBadge(activeGitCredential.personalAccessToken)
+            bridgeSteps.add(
+                "Project Git Vault selected [${activeGitCredential.providerType}] '${activeGitCredential.label}' (@$handle · $badge · egress=${if (activeGitCredential.allowEgress) "ON" else "LOCKED"})"
+            )
+            repository.appendCryptoAudit(
+                eventType = "GIT_CREDENTIAL",
+                actor = "PRIMARY_OPERATOR",
+                target = "project#$projectId -> ${activeGitCredential.providerType}:${activeGitCredential.label}",
+                verdict = "ALLOW",
+                payloadSummary = "Agent selected project-bound ${activeGitCredential.providerType} credentials '${activeGitCredential.label}' ($badge, endpoint=${activeGitCredential.apiBaseUrl})",
+                accountId = accountId,
+                projectId = projectId
+            )
+        } else if (isGitOrOpsIntent) {
+            bridgeSteps.add("Project Git Vault: Local-only (no Git provider account assigned to '${activeProject?.name ?: "project"}')")
+        }
+        if (resolvedModel?.switchedFromSlug != null) {
+            val switchDetail = "Model Bridge switched ${resolvedModel.switchedFromSlug} -> ${resolvedModel.modelSlug} (${resolvedModel.switchReason ?: "verified .gguf"})"
+            bridgeSteps.add(switchDetail)
+            repository.recordAiTrace(
+                AiTraceEventEntity(
+                    accountId = accountId,
+                    projectId = projectId,
+                    sourceComponent = "MODEL_BRIDGE",
+                    agentName = "Local GGUF Model Bridge",
+                    modelName = resolvedModel.modelSlug,
+                    phase = "MODEL_SWITCH",
+                    inputPrompt = trimmedPrompt,
+                    thinkingTrace = buildString {
+                        appendLine(switchDetail)
+                        resolvedModel.ggufModel?.let { gm ->
+                            appendLine("Verified GGUF v${gm.ggufVersion} | Arch: ${gm.architecture} | Quant: ${gm.quantizationTag} | Tensors: ${gm.tensorCount}")
+                            appendLine("Source: ${gm.sourceKind.label} (${gm.fileName}) | SHA-256: ${gm.sha256Fingerprint.take(16)}")
+                        }
+                    },
+                    outputTranscript = "Active execution model switched to ${resolvedModel.displayLabel}.",
+                    status = "COMPLETED"
+                )
+            )
+        } else if (resolvedModel?.ggufModel != null) {
+            bridgeSteps.add("Model Bridge bound verified .gguf '${resolvedModel.displayLabel}' (${resolvedModel.ggufModel.architecture.ifBlank { "gguf" }})")
+        }
+
         val files = repository.getFilesOnce(projectId)
         val activeAgents = workforce.filter { it.enabled }
-        val useLocalHttpLlm = !settings.airGapEnforced &&
-            settings.llmProvider != LlmProviderType.ON_DEVICE_AUTONOMOUS
+        val useLocalHttpLlm = !effectiveSettings.airGapEnforced &&
+            effectiveSettings.llmProvider != LlmProviderType.ON_DEVICE_AUTONOMOUS
 
         if (useLocalHttpLlm) {
             val llmResult = runWithLocalHttpLlm(
@@ -132,7 +197,9 @@ class AutonomousAgentEngine(
                 activeFilePath = activeFilePath,
                 files = files,
                 workforce = activeAgents,
-                settings = settings
+                settings = effectiveSettings,
+                resolvedModel = resolvedModel,
+                prefixSteps = bridgeSteps
             )
             if (llmResult != null) return llmResult
         }
@@ -145,7 +212,8 @@ class AutonomousAgentEngine(
             activeFilePath = activeFilePath,
             files = files,
             workforce = activeAgents,
-            settings = settings
+            settings = effectiveSettings,
+            prefixSteps = bridgeSteps
         )
     }
 
@@ -157,7 +225,9 @@ class AutonomousAgentEngine(
         activeFilePath: String?,
         files: List<WorkspaceFileEntity>,
         workforce: List<WorkforceAgentEntity>,
-        settings: SovereignSettings
+        settings: SovereignSettings,
+        resolvedModel: ResolvedExecutionModel? = null,
+        prefixSteps: List<String> = emptyList()
     ): ParsedOperatorMessage? {
         val roster = workforce.joinToString("\n") { "- ${it.name} (${it.role}): ${it.directive}" }
         val activeRuntimeAssets = repository.getRuntimeAssetsOnce(accountId).filter { it.isActive }
@@ -188,9 +258,12 @@ class AutonomousAgentEngine(
         val thinkingDirective = if (settings.fullThinkingEnabled) {
             "\nREASONING MODE: ${settings.reasoningEffort.name}. Always emit your complete step-by-step architectural reasoning, security checks, and delegation analysis inside <think>...</think> tags before producing code blocks."
         } else ""
+        val ggufBridgeNote = resolvedModel?.ggufModel?.let { gm ->
+            "\nBridged Local GGUF Model: ${gm.modelSlug} (${gm.fileName}, GGUF v${gm.ggufVersion}, arch=${gm.architecture}, quant=${gm.quantizationTag}, tensors=${gm.tensorCount}, roles=${gm.recommendedRoles.joinToString()})"
+        } ?: ""
         val systemPrompt = """
 ${settings.masterSystemPrompt}
-$thinkingDirective$projectContainerNote$vibeDirective
+$thinkingDirective$projectContainerNote$vibeDirective$ggufBridgeNote
 Active Workforce:
 $roster$pluginSection$ghIdentityNote
 
@@ -219,10 +292,18 @@ Never include external CDNs, tracking scripts, or hardcoded secrets.
 
         val paramsJson = buildParamsJson(settings)
 
-        return when (val result = llmClient.chatCompletion(settings, systemPrompt, ctx.toString())) {
+        return when (
+            val result = llmClient.chatCompletion(
+                settings = settings,
+                systemPrompt = systemPrompt,
+                userPrompt = ctx.toString(),
+                modelOverride = resolvedModel?.modelSlug,
+                ggufLocationRef = resolvedModel?.ggufModel?.locationRef
+            )
+        ) {
             is LlmCallResult.Success -> {
                 val extracted = extractFilePatchesFromLlm(result.text, files)
-                val steps = listOf(
+                val steps = prefixSteps + listOf(
                     "Primary Operator parsed command + ${attachments.size} uploaded file(s)",
                     "Zero-Trust Firewall authorized local runtime ${settings.llmEndpointUrl}",
                     "Model ${result.model} (${settings.reasoningEffort.label}) synthesized ${extracted.size} multi-file patch(es)",
@@ -285,7 +366,7 @@ Never include external CDNs, tracking scripts, or hardcoded secrets.
                 runOfflineSampleOperator(
                     accountId, projectId, prompt, attachments, activeFilePath, files, workforce, settings,
                     extraNotice = result.reason,
-                    prefixSteps = listOf("Zero-Trust Firewall blocked external egress: ${result.reason}")
+                    prefixSteps = prefixSteps + listOf("Zero-Trust Firewall blocked external egress: ${result.reason}")
                 )
             }
             is LlmCallResult.Error -> {
@@ -307,7 +388,7 @@ Never include external CDNs, tracking scripts, or hardcoded secrets.
                 runOfflineSampleOperator(
                     accountId, projectId, prompt, attachments, activeFilePath, files, workforce, settings,
                     extraNotice = "Local LLM unreachable (${result.message}); completed with offline Operator.",
-                    prefixSteps = listOf("Local LLM probe failed; switched to offline Operator engine")
+                    prefixSteps = prefixSteps + listOf("Local LLM probe failed; switched to offline Operator engine")
                 )
             }
         }
@@ -398,11 +479,15 @@ jobs:
       - name: Verify Workspace Artifacts
         run: ls -la && echo "Verified by Forge GitHub DevOps"
                 """.trimIndent() + "\n"
+                val boundGit = repository.resolveGitHubAccountForProject(accountId, projectId)
                 val deployManifest = """
 {
   "platform": "Aegis Autonomous DevOps",
   "ownerAgent": "$devopsAgent",
   "zeroTrustGate": true,
+  "gitProvider": "${boundGit?.providerType ?: "LOCAL_ONLY"}",
+  "gitAccountLabel": "${boundGit?.label ?: "Unassigned"}",
+  "gitApiBase": "${boundGit?.apiBaseUrl ?: "none"}",
   "protectedBranches": ["main", "production", "release"],
   "targets": ["github-actions", "vercel", "cloudflare-pages"]
 }

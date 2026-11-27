@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
@@ -27,7 +29,9 @@ import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
@@ -62,7 +66,10 @@ import com.example.data.local.BackupExportRecordEntity
 import com.example.data.local.LocalRuntimeAssetEntity
 import com.example.data.preferences.ReasoningEffortLevel
 import com.example.data.preferences.SovereignSettings
+import com.example.engine.ai.DetectedGgufModel
+import com.example.engine.ai.GgufScanResult
 import com.example.engine.ai.LocalRuntimeAssetManager
+import com.example.engine.ai.ModelSwitchEvent
 import com.example.ui.theme.AmberSignal
 import com.example.ui.theme.CrimsonLock
 import com.example.ui.theme.ElectricCyan
@@ -76,7 +83,16 @@ import java.util.Locale
 fun AiEngineAndUploadPanel(
     settings: SovereignSettings,
     runtimeAssets: List<LocalRuntimeAssetEntity>,
+    ggufScanResult: GgufScanResult?,
+    detectedGgufModels: List<DetectedGgufModel>,
+    activeBridgeModel: DetectedGgufModel?,
+    modelSwitchHistory: List<ModelSwitchEvent>,
+    isScanningGgufFolder: Boolean,
     isRuntimeBusy: Boolean,
+    onPickGgufFolder: () -> Unit,
+    onRescanGgufFolder: () -> Unit,
+    onSelectGgufModel: (DetectedGgufModel) -> Unit,
+    onToggleGgufAutoSwitch: (Boolean) -> Unit,
     onUploadLocalRuntimeFiles: () -> Unit,
     onActivateRuntimeAsset: (LocalRuntimeAssetEntity) -> Unit,
     onDeleteRuntimeAsset: (Long) -> Unit,
@@ -109,8 +125,253 @@ fun AiEngineAndUploadPanel(
     var fullThinking by remember(settings.fullThinkingEnabled) { mutableStateOf(settings.fullThinkingEnabled) }
     var reasoningEffort by remember(settings.reasoningEffort) { mutableStateOf(settings.reasoningEffort) }
     var expandedScriptId by remember { mutableStateOf<Long?>(null) }
+    val switchTimeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 0. Local .gguf Folder Scanner & Live Model-Switching Bridge
+        SovereignCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = SovereignEmerald)
+                    Text("Local .gguf Folder Scanner & Model Bridge", style = MaterialTheme.typography.titleMedium)
+                }
+                if (activeBridgeModel != null) {
+                    StatusBeaconPill(activeBridgeModel.modelSlug.take(16), SovereignEmerald)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Bind any local folder on your Samsung device (zero storage permissions — Android SAF). " +
+                    "Aegis verifies GGUF magic headers, spec version (v1–v3), tensor counts, and metadata KVs, then exposes verified models to the local LLM engine for live switching during agent runs (or via @model:<slug>).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+
+            // Folder Binding & Scan Controls
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Watched Local .gguf Directory (+ App Vault)", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        settings.ggufFolderLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ElectricCyan,
+                        fontFamily = JetBrainsMonoFontFamily
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onPickGgufFolder,
+                            enabled = !isScanningGgufFolder,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("pick_gguf_folder_button")
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Choose Folder", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Button(
+                            onClick = onRescanGgufFolder,
+                            enabled = !isScanningGgufFolder,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("rescan_gguf_folder_button")
+                        ) {
+                            if (isScanningGgufFolder) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.size(6.dp))
+                            Text(if (isScanningGgufFolder) "Validating..." else "Scan & Validate", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Switch Model During Agent Execution", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Automatically routes coding, deep architecture/security, and rapid prototype tasks to the best verified .gguf in your folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.ggufAutoSwitchDuringAgent,
+                    onCheckedChange = onToggleGgufAutoSwitch,
+                    modifier = Modifier.testTag("gguf_auto_switch_toggle")
+                )
+            }
+
+            ggufScanResult?.let { scan ->
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    StatusBeaconPill("${scan.validCount} VERIFIED", SovereignEmerald)
+                    if (scan.invalidCount > 0) {
+                        StatusBeaconPill("${scan.invalidCount} REJECTED", CrimsonLock)
+                    }
+                    Text(
+                        "Last scan ${switchTimeFmt.format(Date(scan.scannedAtMs))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (scan.error != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        scan.error,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CrimsonLock
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            if (detectedGgufModels.isEmpty()) {
+                Text(
+                    "No .gguf files detected in '${settings.ggufFolderLabel}' yet. Choose a folder containing .gguf weights or upload a .gguf file below.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    detectedGgufModels.forEach { model ->
+                        val isSelected = activeBridgeModel?.id == model.id && model.isValid
+                        val borderColor = when {
+                            !model.isValid -> CrimsonLock.copy(alpha = 0.6f)
+                            isSelected -> SovereignEmerald
+                            else -> MaterialTheme.colorScheme.outlineVariant
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            if (model.isValid) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = if (model.isValid) SovereignEmerald else CrimsonLock,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            model.fileName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    StatusBeaconPill(
+                                        label = if (isSelected) "ACTIVE BRIDGE" else model.status.badge,
+                                        accentColor = when {
+                                            !model.isValid -> CrimsonLock
+                                            isSelected -> SovereignEmerald
+                                            else -> ElectricCyan
+                                        }
+                                    )
+                                }
+                                Text(
+                                    model.validationMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (model.isValid) MaterialTheme.colorScheme.onSurfaceVariant else CrimsonLock
+                                )
+                                Text(
+                                    "${model.sourceKind.label} · ${LocalRuntimeAssetManager.formatBytes(model.sizeBytes)} · " +
+                                        "slug: ${model.modelSlug}" +
+                                        if (model.sha256Fingerprint.isNotBlank()) " · SHA ${model.sha256Fingerprint.take(10)}" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ElectricCyan,
+                                    fontFamily = JetBrainsMonoFontFamily
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                                    ) {
+                                        model.recommendedRoles.forEach { role ->
+                                            StatusBeaconPill(role, AmberSignal)
+                                        }
+                                    }
+                                    if (model.isValid) {
+                                        Spacer(Modifier.size(8.dp))
+                                        OutlinedButton(
+                                            onClick = { onSelectGgufModel(model) },
+                                            enabled = !isSelected,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("switch_gguf_model_${model.id}")
+                                        ) {
+                                            Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.size(4.dp))
+                                            Text(
+                                                if (isSelected) "Selected" else "Switch Active",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (modelSwitchHistory.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("Recent Model-Switching Bridge Events", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.height(4.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    modelSwitchHistory.take(4).forEach { ev ->
+                        Text(
+                            "${switchTimeFmt.format(Date(ev.timestampMs))} · ${ev.fromModel} -> ${ev.toModel} (${ev.reason})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
         // 1. Direct .gguf / Python / Runtime Files Upload & Full Auto-Setup
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -728,6 +989,7 @@ fun AiTracingAndBackupsPanel(
                     "ALL" to "All AI",
                     "PRIMARY_OPERATOR" to "Operator",
                     "LOCAL_LLM" to "Local LLM",
+                    "MODEL_BRIDGE" to "Model Bridge",
                     "AUTONOMOUS_DEVOPS" to "DevOps",
                     "RUNTIME_AUTO_SETUP" to "Runtime"
                 ).forEach { (key, label) ->

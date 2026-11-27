@@ -78,6 +78,7 @@ import com.example.R
 import com.example.data.local.WorkspaceFileEntity
 import com.example.data.local.WorkspaceProjectEntity
 import com.example.data.preferences.SovereignSettings
+import com.example.data.repository.ParsedBoilerplateTemplate
 import com.example.engine.ide.CodeDiagnostic
 import com.example.engine.ide.CodeSyntaxVisualTransformation
 import com.example.engine.ide.DiagnosticSeverity
@@ -110,6 +111,8 @@ fun WorkspaceScreen(
     webServerLive: Boolean,
     onSelectProject: (Long) -> Unit,
     onCreateProject: (String, String, String) -> Unit,
+    boilerplateTemplates: List<ParsedBoilerplateTemplate> = emptyList(),
+    onCreateProjectFromTemplate: ((String, String, Long, String, String, String) -> Unit)? = null,
     onOpenFile: (WorkspaceFileEntity) -> Unit,
     onCreateFile: (String) -> Unit,
     onDeleteFile: (String) -> Unit,
@@ -313,7 +316,9 @@ fun WorkspaceScreen(
     if (showNewProjectDialog) {
         NewProjectDialog(
             onDismiss = { showNewProjectDialog = false },
-            onCreate = onCreateProject
+            onCreate = onCreateProject,
+            boilerplateTemplates = boilerplateTemplates,
+            onCreateFromTemplate = onCreateProjectFromTemplate
         )
     }
     if (showNewFileDialog) {

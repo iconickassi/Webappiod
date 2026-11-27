@@ -444,5 +444,38 @@ data class WorkspaceTaskEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+/**
+ * Reusable boilerplate project template storing sanitized folder structures and initial file
+ * configurations for specific development stacks (e.g., Kotlin Compose, FastAPI, React/TS, Rust).
+ * Supports {{PROJECT_NAME}} and {{PROJECT_SLUG}} token substitution on project creation.
+ */
+@Entity(
+    tableName = "project_boilerplate_templates",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"])]
+)
+data class ProjectBoilerplateTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val name: String,
+    val stackLabel: String, // WEB_STACK, KOTLIN_ANDROID, PYTHON_FASTAPI, TYPESCRIPT_REACT, GO_BACKEND, RUST_SERVICE, CUSTOM
+    val description: String = "",
+    val defaultCategory: String = "GENERAL",
+    val defaultContainerProfile: String = "STRICT_SANDBOX",
+    val defaultVibeMode: String = "PRODUCTION_ENGINEER",
+    val foldersJson: String = "[]", // JSON array of sanitized relative folder paths
+    val filesJson: String = "[]", // JSON array of {"path": "...", "content": "..."}
+    val isBuiltIn: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 
 
