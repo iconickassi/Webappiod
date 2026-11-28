@@ -203,7 +203,15 @@ fun NotificationCenterDialog(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("ALL" to "All", "OMA_ACTION" to "OMa", "SECURITY" to "Security", "BACKUP" to "Backups").forEach { (key, label) ->
+                    listOf(
+                        "ALL" to "All",
+                        "TASK_COMPLETE" to "Tasks",
+                        "CRITICAL_ERROR" to "Errors",
+                        "MANUAL_INPUT" to "Input Needed",
+                        "OMA_ACTION" to "OMa",
+                        "SECURITY" to "Security",
+                        "BACKUP" to "Backups"
+                    ).forEach { (key, label) ->
                         FilterChip(
                             selected = selectedCategory == key,
                             onClick = { selectedCategory = key },

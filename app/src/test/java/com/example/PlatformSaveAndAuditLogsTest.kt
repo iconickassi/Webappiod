@@ -15,12 +15,15 @@ import com.example.engine.ai.OmaInternalControlBridge
 import com.example.engine.ai.OperationsManagerEngine
 import com.example.engine.telemetry.SovereignNotificationManager
 import com.example.ui.theme.CornerStyleOption
+import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
 import com.example.ui.theme.PlatformFontOption
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -159,8 +162,9 @@ class PlatformSaveAndAuditLogsTest {
             canvasHex = "#F8FAFC",
             surfaceHex = "#FFFFFF",
             accentHex = "#D97706",
-            fontOption = PlatformFontOption.INTER,
-            cornerStyle = CornerStyleOption.ROUNDED
+            fontOption = PlatformFontOption.EB_GARAMOND,
+            cornerStyle = CornerStyleOption.ROUNDED,
+            fontSizeSp = 11
         )
         val customSettings = SovereignSettings(
             activeAccountId = accountId,
@@ -263,11 +267,79 @@ class PlatformSaveAndAuditLogsTest {
             val restoredPrefs = prefsRepo.getSettingsOnce()
             assertEquals("OMa Prime", restoredPrefs.omaPersonaName)
             assertEquals("#F8FAFC", restoredPrefs.design.canvasHex)
-            assertEquals(PlatformFontOption.INTER, restoredPrefs.design.fontOption)
+            assertEquals(PlatformFontOption.EB_GARAMOND, restoredPrefs.design.fontOption)
+            assertEquals(11, restoredPrefs.design.fontSizeSp)
             assertEquals(false, restoredPrefs.notifyOnBackups)
             assertEquals(report.savedAtMs, restoredPrefs.lastPlatformSaveAtMs)
         } finally {
             reopenedDb.close()
         }
+    }
+
+    @Test
+    fun colorsFonts11spAndFourEmptyCustomPresetSlotsSaveAndClearReliably() = runBlocking {
+        prefsRepo.resetToCleanProductionDefaults(preserveBackupEmail = true)
+        val defaults = prefsRepo.getSettingsOnce()
+
+        // 1. Default typography is Times New Roman (Tinos) at 11sp and all 4 custom color slots start empty
+        assertEquals(PlatformFontOption.TIMES_NEW_ROMAN, defaults.design.fontOption)
+        assertEquals(11, defaults.design.fontSizeSp)
+        assertEquals(11, defaults.editorFontSizeSp)
+        assertEquals(4, defaults.customColorPresets.size)
+        assertTrue("All 4 custom color preset slots must start empty", defaults.customColorPresets.all { it.isEmpty })
+
+        // 2. Save custom colors & Playfair Display font into active design and Slot 0 + Slot 2
+        val midnightGold = DesignCustomization(
+            primaryHex = "#D4AF37",
+            secondaryHex = "#94A3B8",
+            canvasHex = "#090B10",
+            surfaceHex = "#141824",
+            accentHex = "#F59E0B",
+            fontOption = PlatformFontOption.PLAYFAIR_DISPLAY,
+            cornerStyle = CornerStyleOption.SHARP,
+            fontSizeSp = 11
+        )
+        val editorialIvory = DesignCustomization(
+            primaryHex = "#1F2937",
+            secondaryHex = "#6B7280",
+            canvasHex = "#FAF7F2",
+            surfaceHex = "#FFFFFF",
+            accentHex = "#B45309",
+            fontOption = PlatformFontOption.LIBRE_BASKERVILLE,
+            cornerStyle = CornerStyleOption.BALANCED,
+            fontSizeSp = 11
+        )
+
+        prefsRepo.updateDesignCustomization(midnightGold)
+        prefsRepo.saveCustomColorPreset(0, "Midnight Gold", midnightGold)
+        prefsRepo.saveCustomColorPreset(2, "Editorial Ivory", editorialIvory)
+
+        val reloaded = prefsRepo.getSettingsOnce()
+        assertEquals("#D4AF37", reloaded.design.primaryHex)
+        assertEquals("#090B10", reloaded.design.canvasHex)
+        assertEquals(PlatformFontOption.PLAYFAIR_DISPLAY, reloaded.design.fontOption)
+        assertEquals(11, reloaded.design.fontSizeSp)
+        assertEquals(CornerStyleOption.SHARP, reloaded.design.cornerStyle)
+
+        val slot0 = reloaded.customColorPresets[0]
+        val slot1 = reloaded.customColorPresets[1]
+        val slot2 = reloaded.customColorPresets[2]
+        val slot3 = reloaded.customColorPresets[3]
+        assertFalse(slot0.isEmpty)
+        assertEquals("Midnight Gold", slot0.displayTitle)
+        assertEquals("#D4AF37", slot0.design?.primaryHex)
+        assertTrue(slot1.isEmpty)
+        assertFalse(slot2.isEmpty)
+        assertEquals("Editorial Ivory", slot2.displayTitle)
+        assertEquals(PlatformFontOption.LIBRE_BASKERVILLE, slot2.design?.fontOption)
+        assertTrue(slot3.isEmpty)
+
+        // 3. Clearing Slot 0 resets it back to empty while preserving Slot 2
+        prefsRepo.clearCustomColorPreset(0)
+        val afterClear = prefsRepo.getSettingsOnce()
+        assertTrue(afterClear.customColorPresets[0].isEmpty)
+        assertNull(afterClear.customColorPresets[0].design)
+        assertFalse(afterClear.customColorPresets[2].isEmpty)
+        assertEquals("Editorial Ivory", afterClear.customColorPresets[2].displayTitle)
     }
 }

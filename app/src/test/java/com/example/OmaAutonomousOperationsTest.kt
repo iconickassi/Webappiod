@@ -10,7 +10,9 @@ import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.ai.OmaInternalControlBridge
 import com.example.engine.ai.OperationsManagerEngine
 import com.example.engine.telemetry.SovereignNotificationManager
+import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
+import com.example.ui.theme.PlatformFontOption
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -86,11 +88,30 @@ class OmaAutonomousOperationsTest {
             }
         }
 
+        val velvetPreset = CustomColorPresetSlot(
+            slotIndex = 0,
+            name = "Velvet Nocturne",
+            design = DesignCustomization(
+                primaryHex = "#C084FC",
+                secondaryHex = "#94A3B8",
+                canvasHex = "#0B0814",
+                surfaceHex = "#161124",
+                accentHex = "#F472B6",
+                fontOption = PlatformFontOption.TIMES_NEW_ROMAN,
+                fontSizeSp = 11
+            )
+        )
         val fullAutoSettings = SovereignSettings(
             omaEnabled = true,
             omaPersonaName = "OMa",
             omaAutonomyMode = "FULL_AUTONOMOUS",
-            omaAutoMemoryExtraction = true
+            omaAutoMemoryExtraction = true,
+            customColorPresets = listOf(
+                velvetPreset,
+                CustomColorPresetSlot(1),
+                CustomColorPresetSlot(2),
+                CustomColorPresetSlot(3)
+            )
         )
 
         // 1. Persistent Memory Capture
@@ -126,11 +147,11 @@ class OmaAutonomousOperationsTest {
         val pulseTasks = repository.getTasksForProjectOnce(createdProjectId)
         assertTrue(pulseTasks.any { it.title.contains("Build JWT verifier", ignoreCase = true) })
 
-        // 3. Snapshot + Backup + Theme Preset + System Health Audit
+        // 3. Snapshot + Backup + User Custom Theme Preset + System Health Audit
         val opsResult = omaEngine.executeCommand(
             accountId = accountId,
             activeProjectId = selectedProjectId,
-            rawPrompt = "Create snapshot Release Alpha, switch theme to Nordic Minimal, run backup now, and audit health",
+            rawPrompt = "Create snapshot Release Alpha, switch theme to Velvet Nocturne, run backup now, and audit health",
             settings = fullAutoSettings,
             bridge = bridge
         )
@@ -138,7 +159,7 @@ class OmaAutonomousOperationsTest {
         assertTrue(opsResult.actions.any { it.type == "THEME_APPLY" && it.status == "EXECUTED" })
         assertTrue(opsResult.actions.any { it.type == "BACKUP_EXPORT" && it.status == "EXECUTED" })
         assertTrue(opsResult.actions.any { it.type == "SYSTEM_AUDIT" && it.status == "EXECUTED" })
-        assertEquals("Nordic Minimal", appliedThemePreset)
+        assertEquals("Velvet Nocturne", appliedThemePreset)
         assertTrue(backupInvoked)
 
         // 4. Air-Gap policy shift & coding delegation

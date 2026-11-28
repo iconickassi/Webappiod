@@ -118,7 +118,9 @@ fun AegisIdeTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = remember(design) { buildDynamicColorScheme(design) }
-    val typography = remember(design.fontOption) { buildAegisTypography(design.fontOption) }
+    val typography = remember(design.fontOption, design.fontSizeSp) {
+        buildAegisTypography(design.fontOption, design.fontSizeSp)
+    }
     val shapes = remember(design.cornerStyle) { buildDynamicShapes(design.cornerStyle) }
 
     MaterialTheme(

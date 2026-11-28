@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AgentCommandLogEntity
 import com.example.data.local.AgentStatusLogEntity
+import com.example.data.local.AutonomousOpsRunEntity
 import com.example.data.local.ConnectedPlatformEntity
 import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.GitHubAccountEntity
@@ -98,15 +99,19 @@ import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.LedgerVerificationReport
 import com.example.engine.ai.DetectedGgufModel
 import com.example.engine.ai.ParsedOmaMessage
+import com.example.engine.telemetry.SovereignNotificationManager
 import com.example.engine.web.WebServerState
 import com.example.ui.components.AgentStatusLogCard
+import com.example.ui.components.CustomColorPresetsGrid
 import com.example.ui.components.ExpandableCommandLogCard
 import com.example.ui.components.NotificationCenterDialog
 import com.example.ui.components.OmaMemoryEditorDialog
+import com.example.ui.components.PerformanceActivityChartsCard
 import com.example.ui.components.SovereignCard
 import com.example.ui.components.StatusBeaconPill
 import com.example.ui.theme.AmberSignal
 import com.example.ui.theme.CrimsonLock
+import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -128,6 +133,8 @@ fun OmaDashboardScreen(
     projects: List<WorkspaceProjectEntity>,
     activeProject: WorkspaceProjectEntity?,
     projectTasks: List<WorkspaceTaskEntity>,
+    accountTasks: List<WorkspaceTaskEntity>,
+    accountOpsRuns: List<AutonomousOpsRunEntity>,
     workforce: List<WorkforceAgentEntity>,
     gitAccounts: List<GitHubAccountEntity>,
     platforms: List<ConnectedPlatformEntity>,
@@ -155,14 +162,17 @@ fun OmaDashboardScreen(
     onToggleMemoryPinned: (Long, Boolean) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onUpdateOmaSettings: (Boolean, String, String, String, Boolean) -> Unit,
-    onUpdateNotificationSettings: (Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onUpdateNotificationSettings: (Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onSendTestNotification: () -> Unit,
+    onSendTestAlert: (String) -> Unit,
     onMarkNotificationRead: (Long) -> Unit,
     onMarkAllNotificationsRead: () -> Unit,
     onDeleteNotification: (Long) -> Unit,
     onClearAllNotifications: () -> Unit,
-    onUpdateDesign: (DesignCustomization) -> Unit,
+    onSaveCustomPreset: (Int, String, DesignCustomization) -> Unit,
+    onApplyCustomPreset: (CustomColorPresetSlot) -> Unit,
+    onClearCustomPreset: (Int) -> Unit,
     onNavigateToTarget: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -333,6 +343,8 @@ fun OmaDashboardScreen(
                         projects = projects,
                         activeProject = activeProject,
                         projectTasks = projectTasks,
+                        accountTasks = accountTasks,
+                        accountOpsRuns = accountOpsRuns,
                         workforce = workforce,
                         gitAccounts = gitAccounts,
                         platforms = platforms,
@@ -342,7 +354,6 @@ fun OmaDashboardScreen(
                         webState = webState,
                         settings = settings,
                         omaMemories = omaMemories,
-                        omaMessages = omaMessages,
                         agentCommandLogs = agentCommandLogs,
                         agentStatusLogs = agentStatusLogs,
                         isOmaBusy = isOmaBusy,
@@ -388,7 +399,10 @@ fun OmaDashboardScreen(
                         onUpdateNotificationSettings = onUpdateNotificationSettings,
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         onSendTestNotification = onSendTestNotification,
-                        onUpdateDesign = onUpdateDesign,
+                        onSendTestAlert = onSendTestAlert,
+                        onSaveCustomPreset = onSaveCustomPreset,
+                        onApplyCustomPreset = onApplyCustomPreset,
+                        onClearCustomPreset = onClearCustomPreset,
                         onOpenFullDesignStudio = { onNavigateToTarget("ENTERPRISE") }
                     )
                 }
@@ -423,6 +437,8 @@ private fun OmaOverviewPane(
     projects: List<WorkspaceProjectEntity>,
     activeProject: WorkspaceProjectEntity?,
     projectTasks: List<WorkspaceTaskEntity>,
+    accountTasks: List<WorkspaceTaskEntity>,
+    accountOpsRuns: List<AutonomousOpsRunEntity>,
     workforce: List<WorkforceAgentEntity>,
     gitAccounts: List<GitHubAccountEntity>,
     platforms: List<ConnectedPlatformEntity>,
@@ -432,7 +448,6 @@ private fun OmaOverviewPane(
     webState: WebServerState,
     settings: SovereignSettings,
     omaMemories: List<OmaMemoryEntity>,
-    omaMessages: List<ParsedOmaMessage>,
     agentCommandLogs: List<AgentCommandLogEntity>,
     agentStatusLogs: List<AgentStatusLogEntity>,
     isOmaBusy: Boolean,
@@ -456,13 +471,6 @@ private fun OmaOverviewPane(
         if (enabledAgents > 0) score += 5
         score.coerceIn(0, 100)
     }
-    val recentReceipts = remember(omaMessages) {
-        omaMessages.filter { it.senderRole == "OMA" }
-            .flatMap { msg -> msg.actions.map { act -> act to msg.createdAt } }
-            .takeLast(6)
-            .reversed()
-    }
-    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -594,6 +602,15 @@ private fun OmaOverviewPane(
                     }
                 }
             }
+        }
+
+        // Visual Performance & Activity Summary (Agent Efficiency & Task Completion Charts)
+        item {
+            PerformanceActivityChartsCard(
+                commandLogs = agentCommandLogs,
+                tasks = accountTasks,
+                opsRuns = accountOpsRuns
+            )
         }
 
         // Pinned Persistent Memory Snapshot
@@ -792,7 +809,7 @@ private fun OmaCommandChatPane(
         "Create a Python project called PulseAPI and add task Build JWT verifier",
         "Remember always enforce strict sandbox and minimalist UI",
         "Create snapshot Pre-release checkpoint",
-        "Switch theme to Nordic Minimal",
+        "Switch theme to Preset 1",
         "Run backup now"
     )
 
@@ -1156,10 +1173,13 @@ private fun OmaControlsPane(
     settings: SovereignSettings,
     hasNotificationPermission: Boolean,
     onUpdateOmaSettings: (Boolean, String, String, String, Boolean) -> Unit,
-    onUpdateNotificationSettings: (Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onUpdateNotificationSettings: (Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onSendTestNotification: () -> Unit,
-    onUpdateDesign: (DesignCustomization) -> Unit,
+    onSendTestAlert: (String) -> Unit,
+    onSaveCustomPreset: (Int, String, DesignCustomization) -> Unit,
+    onApplyCustomPreset: (CustomColorPresetSlot) -> Unit,
+    onClearCustomPreset: (Int) -> Unit,
     onOpenFullDesignStudio: () -> Unit
 ) {
     var omaEnabled by remember(settings.omaEnabled) { mutableStateOf(settings.omaEnabled) }
@@ -1169,6 +1189,9 @@ private fun OmaControlsPane(
     var autoMemory by remember(settings.omaAutoMemoryExtraction) { mutableStateOf(settings.omaAutoMemoryExtraction) }
 
     var notifEnabled by remember(settings.notificationsEnabled) { mutableStateOf(settings.notificationsEnabled) }
+    var notifyTaskComplete by remember(settings.notifyOnTaskComplete) { mutableStateOf(settings.notifyOnTaskComplete) }
+    var notifyCriticalErrors by remember(settings.notifyOnCriticalErrors) { mutableStateOf(settings.notifyOnCriticalErrors) }
+    var notifyManualInput by remember(settings.notifyOnManualInput) { mutableStateOf(settings.notifyOnManualInput) }
     var notifyOma by remember(settings.notifyOnOmaActions) { mutableStateOf(settings.notifyOnOmaActions) }
     var notifySecurity by remember(settings.notifyOnSecurityAlerts) { mutableStateOf(settings.notifyOnSecurityAlerts) }
     var notifyBackups by remember(settings.notifyOnBackups) { mutableStateOf(settings.notifyOnBackups) }
@@ -1261,7 +1284,7 @@ private fun OmaControlsPane(
             }
         }
 
-        // Sovereign Notification System Settings
+        // System-Level Device Notification Service Settings
         item {
             SovereignCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -1269,10 +1292,16 @@ private fun OmaControlsPane(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Notification System", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Device Notification Service", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            StatusBeaconPill(
+                                label = if (hasNotificationPermission && notifEnabled) "ACTIVE" else if (!hasNotificationPermission) "GRANT OS" else "MUTED",
+                                accentColor = if (hasNotificationPermission && notifEnabled) SovereignEmerald else AmberSignal
+                            )
+                        }
                         Text(
-                            "Local Room Notification Center + Android system alerts (zero external push).",
+                            "System-level Android alerts for major task completions, critical agent errors, and manual input gates.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1288,36 +1317,69 @@ private fun OmaControlsPane(
                     ) {
                         Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Grant Android Notification Permission")
+                        Text("Grant Android System Notification Permission")
                     }
                 }
 
                 Spacer(Modifier.height(10.dp))
-                NotificationToggleRow("OMa Actions & Executions", notifyOma) { notifyOma = it }
+                NotificationToggleRow("Major Task Completions", notifyTaskComplete) { notifyTaskComplete = it }
+                NotificationToggleRow("Critical Errors & Integrity Faults", notifyCriticalErrors) { notifyCriticalErrors = it }
+                NotificationToggleRow("Manual Input & Approval Required", notifyManualInput) { notifyManualInput = it }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    thickness = 0.75.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                NotificationToggleRow("OMa Routine Executions", notifyOma) { notifyOma = it }
                 NotificationToggleRow("Zero-Trust Security & Ledger Alerts", notifySecurity) { notifySecurity = it }
                 NotificationToggleRow("6-Hour Backup Confirmations", notifyBackups) { notifyBackups = it }
 
                 Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            onUpdateNotificationSettings(notifEnabled, notifyOma, notifySecurity, notifyBackups)
-                        },
-                        modifier = Modifier.weight(1f).testTag("oma_save_notif_button")
-                    ) {
-                        Text("Save Alerts")
-                    }
+                Button(
+                    onClick = {
+                        onUpdateNotificationSettings(
+                            notifEnabled,
+                            notifyOma,
+                            notifySecurity,
+                            notifyBackups,
+                            notifyTaskComplete,
+                            notifyCriticalErrors,
+                            notifyManualInput
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("oma_save_notif_button")
+                ) {
+                    Text("Save Notification Channels")
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
-                        onClick = onSendTestNotification,
+                        onClick = { onSendTestAlert(SovereignNotificationManager.CATEGORY_TASK_COMPLETE) },
                         modifier = Modifier.testTag("oma_test_notif_button")
                     ) {
-                        Text("Send Test")
+                        Text("Test Task", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { onSendTestAlert(SovereignNotificationManager.CATEGORY_CRITICAL_ERROR) },
+                        modifier = Modifier.testTag("oma_test_error_notif_button")
+                    ) {
+                        Text("Test Error", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { onSendTestAlert(SovereignNotificationManager.CATEGORY_MANUAL_INPUT) },
+                        modifier = Modifier.testTag("oma_test_input_notif_button")
+                    ) {
+                        Text("Test Input", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
         }
 
-        // Quick Minimalist Design & Theme Customizer
+        // User-Custom 4-Slot Theme Templates (Empty by Default)
         item {
             SovereignCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -1326,52 +1388,25 @@ private fun OmaControlsPane(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Minimalist Theme & Feel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Custom Color Templates (4 Slots)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Switch clean presets instantly or open Design Studio for custom colors, fonts & corners.",
+                            "Fill any of your 4 personal slots in Design Studio or save/apply your templates directly here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     TextButton(onClick = onOpenFullDesignStudio) {
-                        Text("Full Studio")
+                        Text("Design Studio")
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    DesignCustomization.presets.forEach { (name, preset) ->
-                        val active = settings.design.canvasHex.equals(preset.canvasHex, ignoreCase = true) &&
-                            settings.design.primaryHex.equals(preset.primaryHex, ignoreCase = true)
-                        Surface(
-                            onClick = { onUpdateDesign(preset) },
-                            shape = MaterialTheme.shapes.medium,
-                            color = preset.canvasColor,
-                            border = BorderStroke(
-                                if (active) 2.dp else 0.75.dp,
-                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(Modifier.size(10.dp).clip(CircleShape).background(preset.primaryColor))
-                                    Box(Modifier.size(10.dp).clip(CircleShape).background(preset.secondaryColor))
-                                    Box(Modifier.size(10.dp).clip(CircleShape).background(preset.surfaceColor))
-                                }
-                                Text(
-                                    name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = DesignCustomization.contrastingInkFor(preset.canvasColor)
-                                )
-                            }
-                        }
-                    }
-                }
+                CustomColorPresetsGrid(
+                    presets = settings.customColorPresets,
+                    activeDesign = settings.design,
+                    onSaveToSlot = { idx, name -> onSaveCustomPreset(idx, name, settings.design) },
+                    onApplySlot = onApplyCustomPreset,
+                    onClearSlot = onClearCustomPreset
+                )
             }
         }
     }

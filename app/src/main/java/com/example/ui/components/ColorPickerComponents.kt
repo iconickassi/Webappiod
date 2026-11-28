@@ -12,24 +12,37 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +50,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,12 +63,16 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.AmberSignal
 import com.example.ui.theme.CornerStyleOption
+import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PlatformFontOption
+import com.example.ui.theme.SovereignEmerald
 import com.example.ui.theme.fontFamilyFor
 
 private data class PaletteSlotMeta(
@@ -64,21 +82,31 @@ private data class PaletteSlotMeta(
 )
 
 /**
- * Full-spectrum HSV 5-color palette picker, 5 bundled Google Fonts selector, and geometry studio.
+ * Full-spectrum HSV 5-color palette picker, 4 empty user-fillable Custom Color Preset Slots,
+ * Times New Roman & Roman Serif typography studio (default 11sp), and explicit Save persistence.
  */
 @Composable
 fun DesignStudioPanel(
-    design: DesignCustomization,
-    onUpdateDesign: (DesignCustomization) -> Unit,
+    savedDesign: DesignCustomization,
+    liveDesign: DesignCustomization,
+    customPresets: List<CustomColorPresetSlot>,
+    onPreviewDesign: (DesignCustomization) -> Unit,
+    onSaveDesign: (DesignCustomization) -> Unit,
+    onDiscardDesign: () -> Unit,
+    onSaveCustomPreset: (slotIndex: Int, name: String, design: DesignCustomization) -> Unit,
+    onApplyCustomPreset: (CustomColorPresetSlot) -> Unit,
+    onClearCustomPreset: (slotIndex: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasUnsavedChanges = liveDesign != savedDesign
     var activeSlot by remember { mutableIntStateOf(0) }
+
     val slots = listOf(
-        PaletteSlotMeta(0, "Primary", design.primaryHex),
-        PaletteSlotMeta(1, "Secondary", design.secondaryHex),
-        PaletteSlotMeta(2, "Canvas", design.canvasHex),
-        PaletteSlotMeta(3, "Surface", design.surfaceHex),
-        PaletteSlotMeta(4, "Highlight", design.accentHex)
+        PaletteSlotMeta(0, "Primary", liveDesign.primaryHex),
+        PaletteSlotMeta(1, "Secondary", liveDesign.secondaryHex),
+        PaletteSlotMeta(2, "Canvas", liveDesign.canvasHex),
+        PaletteSlotMeta(3, "Surface", liveDesign.surfaceHex),
+        PaletteSlotMeta(4, "Highlight", liveDesign.accentHex)
     )
 
     val currentHex = slots[activeSlot].hex
@@ -96,7 +124,15 @@ fun DesignStudioPanel(
     var value by remember(activeSlot) { mutableFloatStateOf(initialHsv[2]) }
     var hexInput by remember(activeSlot, currentHex) { mutableStateOf(currentHex) }
 
-    LaunchedEffect(currentHex) {
+    // Always capture the latest state inside pointerInput gesture lambdas to avoid stale closures
+    val latestLiveDesign by rememberUpdatedState(liveDesign)
+    val latestActiveSlot by rememberUpdatedState(activeSlot)
+    val latestHue by rememberUpdatedState(hue)
+    val latestSat by rememberUpdatedState(sat)
+    val latestValue by rememberUpdatedState(value)
+    val latestOnPreview by rememberUpdatedState(onPreviewDesign)
+
+    LaunchedEffect(activeSlot, currentHex) {
         val parsed = colorToHsv(DesignCustomization.parseHexColor(currentHex, currentColor))
         hue = parsed[0]
         sat = parsed[1]
@@ -105,55 +141,115 @@ fun DesignStudioPanel(
     }
 
     fun applyHexToSlot(newHex: String) {
-        val updated = when (activeSlot) {
-            0 -> design.copy(primaryHex = newHex)
-            1 -> design.copy(secondaryHex = newHex)
-            2 -> design.copy(canvasHex = newHex)
-            3 -> design.copy(surfaceHex = newHex)
-            else -> design.copy(accentHex = newHex)
+        val normalized = DesignCustomization.normalizeHexOrDefault(newHex, currentHex)
+        val base = latestLiveDesign
+        val updated = when (latestActiveSlot) {
+            0 -> base.copy(primaryHex = normalized)
+            1 -> base.copy(secondaryHex = normalized)
+            2 -> base.copy(canvasHex = normalized)
+            3 -> base.copy(surfaceHex = normalized)
+            else -> base.copy(accentHex = normalized)
         }
-        onUpdateDesign(updated)
+        latestOnPreview(updated)
     }
 
     fun emitHsv(h: Float, s: Float, v: Float) {
-        hue = h.coerceIn(0f, 360f)
-        sat = s.coerceIn(0f, 1f)
-        value = v.coerceIn(0f, 1f)
-        val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+        val clampedH = h.coerceIn(0f, 360f)
+        val clampedS = s.coerceIn(0f, 1f)
+        val clampedV = v.coerceIn(0f, 1f)
+        hue = clampedH
+        sat = clampedS
+        value = clampedV
+        val argb = AndroidColor.HSVToColor(floatArrayOf(clampedH, clampedS, clampedV))
         val hex = String.format("#%06X", argb and 0xFFFFFF)
         hexInput = hex
         applyHexToSlot(hex)
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Explicit Save Status & Commit Bar
+        SovereignCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Design & Theme Persistence", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        StatusBeaconPill(
+                            label = if (hasUnsavedChanges) "UNSAVED" else "SAVED",
+                            accentColor = if (hasUnsavedChanges) AmberSignal else SovereignEmerald
+                        )
+                    }
+                    Text(
+                        if (hasUnsavedChanges) "Changes are previewing live. Tap Save Colors & Fonts to persist across restarts."
+                        else "All colors, ${liveDesign.fontOption.displayName} (${liveDesign.fontSizeSp}sp), and corners are saved locally.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { onSaveDesign(liveDesign) },
+                    modifier = Modifier.weight(1f).testTag("save_design_customization_button")
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (hasUnsavedChanges) "Save Colors & Fonts*" else "Save Colors & Fonts")
+                }
+                if (hasUnsavedChanges) {
+                    OutlinedButton(
+                        onClick = onDiscardDesign,
+                        modifier = Modifier.testTag("discard_design_customization_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Revert")
+                    }
+                }
+            }
+        }
+
+        // 4 User-Fillable Empty Custom Color Preset Slots
+        SovereignCard(modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("Your Custom Color Templates (4 Slots)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "All 4 slots start empty so you can craft and save your own personal color & font templates. Tap any saved slot to apply it immediately.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            CustomColorPresetsGrid(
+                presets = customPresets,
+                activeDesign = liveDesign,
+                onSaveToSlot = { index, name -> onSaveCustomPreset(index, name, liveDesign) },
+                onApplySlot = onApplyCustomPreset,
+                onClearSlot = onClearCustomPreset
+            )
+        }
+
         // 5-Color Full-Spectrum Studio Card
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("5-Color Full-Spectrum Platform Palette", style = MaterialTheme.typography.titleMedium)
+                Text("5-Color Full-Spectrum Palette", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Tap any of the 5 palette slots below, then drag across the full-spectrum canvas or enter any #RRGGBB hex. Themes apply live to Android and your embedded Web App.",
+                "Select any of the 5 palette roles below, drag across the full-spectrum canvas or type any 6-digit hex, then tap Save Colors & Fonts.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-
-            Spacer(Modifier.height(12.dp))
-            // Presets
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                DesignCustomization.presets.forEach { (presetName, presetDesign) ->
-                    FilterChip(
-                        selected = design.primaryHex.equals(presetDesign.primaryHex, true) &&
-                            design.canvasHex.equals(presetDesign.canvasHex, true),
-                        onClick = { onUpdateDesign(presetDesign) },
-                        label = { Text(presetName, style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
-            }
 
             Spacer(Modifier.height(12.dp))
             // 5 Swatch Slot Buttons
@@ -202,22 +298,22 @@ fun DesignStudioPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(155.dp)
+                    .height(160.dp)
                     .clip(MaterialTheme.shapes.medium)
                     .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-                    .pointerInput(activeSlot, hue) {
+                    .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val s = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
                             val v = 1f - (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                            emitHsv(hue, s, v)
+                            emitHsv(latestHue, s, v)
                         }
                     }
-                    .pointerInput(activeSlot, hue) {
+                    .pointerInput(Unit) {
                         detectDragGestures { change, _ ->
                             change.consume()
                             val s = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                             val v = 1f - (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
-                            emitHsv(hue, s, v)
+                            emitHsv(latestHue, s, v)
                         }
                     }
             ) {
@@ -242,20 +338,20 @@ fun DesignStudioPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(28.dp)
+                    .height(30.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
-                    .pointerInput(activeSlot, sat, value) {
+                    .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val h = (offset.x / size.width.toFloat()).coerceIn(0f, 1f) * 360f
-                            emitHsv(h, sat, value)
+                            emitHsv(h, latestSat, latestValue)
                         }
                     }
-                    .pointerInput(activeSlot, sat, value) {
+                    .pointerInput(Unit) {
                         detectDragGestures { change, _ ->
                             change.consume()
                             val h = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f) * 360f
-                            emitHsv(h, sat, value)
+                            emitHsv(h, latestSat, latestValue)
                         }
                     }
             ) {
@@ -282,10 +378,11 @@ fun DesignStudioPanel(
                 OutlinedTextField(
                     value = hexInput,
                     onValueChange = { raw ->
-                        val cleaned = raw.uppercase().take(7)
-                        hexInput = cleaned
-                        if (Regex("^#[0-9A-F]{6}$").matches(cleaned)) {
-                            applyHexToSlot(cleaned)
+                        val stripped = raw.trim().uppercase().replace(Regex("[^#0-9A-F]"), "")
+                        val formatted = if (stripped.startsWith("#")) stripped.take(7) else "#${stripped.take(6)}"
+                        hexInput = formatted
+                        if (Regex("^#[0-9A-F]{6}$").matches(formatted)) {
+                            applyHexToSlot(formatted)
                         }
                     },
                     label = { Text("${slots[activeSlot].label} Hex (#RRGGBB)") },
@@ -295,18 +392,25 @@ fun DesignStudioPanel(
             }
         }
 
-        // 5-Font Platform Typography Studio
+        // Classic Times New Roman & Editorial Roman Serif Typography Studio (Default 11sp)
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.TextFields, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                Text("Platform Typography (5 Bundled Fonts)", style = MaterialTheme.typography.titleMedium)
+                Text("Roman & Editorial Serif Fonts (6 Bundled)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "All interface typography is uniformly scaled to ${liveDesign.fontSizeSp}sp (default 11sp). Tap a font to preview live, then save.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlatformFontOption.entries.forEach { fontOpt ->
-                    val selected = design.fontOption == fontOpt
+                    val selected = liveDesign.fontOption == fontOpt
                     Surface(
-                        onClick = { onUpdateDesign(design.copy(fontOption = fontOpt)) },
+                        onClick = { onPreviewDesign(liveDesign.copy(fontOption = fontOpt)) },
                         shape = MaterialTheme.shapes.medium,
                         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background,
                         border = BorderStroke(
@@ -320,45 +424,316 @@ fun DesignStudioPanel(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = fontOpt.displayName,
                                     fontFamily = fontFamilyFor(fontOpt),
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
+                                    fontSize = liveDesign.fontSizeSp.sp,
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = fontOpt.tagline,
                                     fontFamily = fontFamilyFor(fontOpt),
-                                    fontSize = 12.sp,
+                                    fontSize = liveDesign.fontSizeSp.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = "Aa 01",
-                                fontFamily = fontFamilyFor(fontOpt),
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 16.sp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Aa 11pt",
+                                    fontFamily = fontFamilyFor(fontOpt),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = liveDesign.fontSizeSp.sp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Selected font",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
             Spacer(Modifier.height(14.dp))
-            Text("Interface Corner Geometry", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CornerStyleOption.entries.forEach { corner ->
+            Text("Uniform Platform Font Size", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(9, 10, 11, 12, 13, 14).forEach { spVal ->
                     FilterChip(
-                        selected = design.cornerStyle == corner,
-                        onClick = { onUpdateDesign(design.copy(cornerStyle = corner)) },
-                        label = { Text(corner.displayName, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp) }
+                        selected = liveDesign.fontSizeSp == spVal,
+                        onClick = { onPreviewDesign(liveDesign.copy(fontSizeSp = spVal)) },
+                        label = {
+                            Text(
+                                text = if (spVal == 11) "11sp (Default)" else "${spVal}sp",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp
+                            )
+                        },
+                        modifier = Modifier.testTag("font_size_$spVal")
                     )
                 }
             }
+
+            Spacer(Modifier.height(14.dp))
+            Text("Interface Corner Geometry", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CornerStyleOption.entries.forEach { corner ->
+                    FilterChip(
+                        selected = liveDesign.cornerStyle == corner,
+                        onClick = { onPreviewDesign(liveDesign.copy(cornerStyle = corner)) },
+                        label = { Text(corner.displayName, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp) },
+                        modifier = Modifier.testTag("corner_style_${corner.name}")
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = { onSaveDesign(liveDesign) },
+                modifier = Modifier.fillMaxWidth().testTag("save_design_bottom_button")
+            ) {
+                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (hasUnsavedChanges) "Save All Colors & Fonts*" else "Save All Colors & Fonts")
+            }
         }
+    }
+}
+
+/**
+ * Reusable 2x2 grid displaying the 4 empty / user-filled custom color preset slots.
+ * Shared between Enterprise Design Studio and OMa Dashboard Controls.
+ */
+@Composable
+fun CustomColorPresetsGrid(
+    presets: List<CustomColorPresetSlot>,
+    activeDesign: DesignCustomization,
+    onSaveToSlot: (slotIndex: Int, name: String) -> Unit,
+    onApplySlot: (CustomColorPresetSlot) -> Unit,
+    onClearSlot: (slotIndex: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val normalizedSlots = remember(presets) {
+        (0 until DesignCustomization.CUSTOM_PRESET_SLOT_COUNT).map { idx ->
+            presets.find { it.slotIndex == idx } ?: CustomColorPresetSlot(slotIndex = idx)
+        }
+    }
+    var namingSlotIndex by remember { mutableStateOf<Int?>(null) }
+    var draftPresetName by remember { mutableStateOf("") }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        normalizedSlots.chunked(2).forEach { rowSlots ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowSlots.forEach { slot ->
+                    val slotDesign = slot.design
+                    val isCurrentlyActive = slotDesign != null &&
+                        activeDesign.primaryHex.equals(slotDesign.primaryHex, ignoreCase = true) &&
+                        activeDesign.canvasHex.equals(slotDesign.canvasHex, ignoreCase = true) &&
+                        activeDesign.surfaceHex.equals(slotDesign.surfaceHex, ignoreCase = true) &&
+                        activeDesign.fontOption == slotDesign.fontOption
+
+                    Surface(
+                        onClick = {
+                            if (slotDesign != null) {
+                                onApplySlot(slot)
+                            } else {
+                                draftPresetName = "Preset ${slot.slotIndex + 1}"
+                                namingSlotIndex = slot.slotIndex
+                            }
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        color = slotDesign?.canvasColor ?: MaterialTheme.colorScheme.background,
+                        border = BorderStroke(
+                            width = if (isCurrentlyActive) 2.dp else 1.dp,
+                            color = if (isCurrentlyActive) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("custom_preset_slot_${slot.slotIndex}")
+                    ) {
+                        if (slotDesign == null) {
+                            // Empty user-fillable slot
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Preset ${slot.slotIndex + 1}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "EMPTY",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "Tap to save your current colors & font here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        draftPresetName = "Preset ${slot.slotIndex + 1}"
+                                        namingSlotIndex = slot.slotIndex
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("save_to_preset_slot_${slot.slotIndex}")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Save Current", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        } else {
+                            // User-saved custom color preset slot
+                            val ink = DesignCustomization.contrastingInkFor(slotDesign.canvasColor)
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = slot.displayTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onClearSlot(slot.slotIndex) },
+                                        modifier = Modifier.size(28.dp).testTag("clear_preset_slot_${slot.slotIndex}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            contentDescription = "Clear preset slot ${slot.slotIndex + 1}",
+                                            tint = ink.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    listOf(
+                                        slotDesign.primaryColor,
+                                        slotDesign.secondaryColor,
+                                        slotDesign.canvasColor,
+                                        slotDesign.surfaceColor,
+                                        slotDesign.accentColor
+                                    ).forEach { col ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(col)
+                                                .border(0.75.dp, ink.copy(alpha = 0.45f), CircleShape)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${slotDesign.fontOption.displayName} · ${slotDesign.fontSizeSp}sp",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ink.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isCurrentlyActive) "ACTIVE" else "Tap to Apply",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isCurrentlyActive) slotDesign.primaryColor else ink.copy(alpha = 0.75f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            draftPresetName = slot.displayTitle
+                                            namingSlotIndex = slot.slotIndex
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Update", style = MaterialTheme.typography.labelSmall, color = ink)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    namingSlotIndex?.let { targetIdx ->
+        AlertDialog(
+            onDismissRequest = { namingSlotIndex = null },
+            title = { Text("Save to Preset Slot ${targetIdx + 1}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Store your current 5-color palette, ${activeDesign.fontOption.displayName} (${activeDesign.fontSizeSp}sp), and corner style into Slot ${targetIdx + 1}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = draftPresetName,
+                        onValueChange = { draftPresetName = it },
+                        label = { Text("Template Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("preset_name_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveToSlot(targetIdx, draftPresetName.trim().ifBlank { "Preset ${targetIdx + 1}" })
+                        namingSlotIndex = null
+                    },
+                    modifier = Modifier.testTag("confirm_save_preset_button")
+                ) {
+                    Text("Save Template")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { namingSlotIndex = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

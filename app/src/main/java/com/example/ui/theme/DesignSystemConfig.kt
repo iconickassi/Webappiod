@@ -3,13 +3,39 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import org.json.JSONObject
 
 enum class PlatformFontOption(val displayName: String, val tagline: String, val cssFallback: String) {
-    SPACE_GROTESK("Space Grotesk", "Geometric Cyber-Industrial", "'Space Grotesk', system-ui, sans-serif"),
-    INTER("Inter", "Enterprise Precision Sans", "'Inter', system-ui, sans-serif"),
-    OUTFIT("Outfit", "Modern Product Studio", "'Outfit', system-ui, sans-serif"),
-    PLUS_JAKARTA("Plus Jakarta Sans", "Editorial Clean UI", "'Plus Jakarta Sans', system-ui, sans-serif"),
-    JETBRAINS_MONO("JetBrains Mono", "Full Terminal Monospace", "'JetBrains Mono', ui-monospace, monospace")
+    TIMES_NEW_ROMAN(
+        "Times New Roman (Tinos)",
+        "Classic Roman editorial serif",
+        "'Tinos', 'Times New Roman', Times, serif"
+    ),
+    EB_GARAMOND(
+        "EB Garamond",
+        "Timeless old-style book serif",
+        "'EB Garamond', Garamond, Georgia, serif"
+    ),
+    PLAYFAIR_DISPLAY(
+        "Playfair Display",
+        "High-contrast luxury editorial serif",
+        "'Playfair Display', Georgia, serif"
+    ),
+    LIBRE_BASKERVILLE(
+        "Libre Baskerville",
+        "Crisp classic print Roman serif",
+        "'Libre Baskerville', Baskerville, 'Times New Roman', serif"
+    ),
+    LORA(
+        "Lora Serif",
+        "Refined literary calligraphic serif",
+        "'Lora', Georgia, serif"
+    ),
+    CINZEL(
+        "Cinzel Roman",
+        "Classic engraved Roman capitals",
+        "'Cinzel', 'Times New Roman', serif"
+    )
 }
 
 enum class CornerStyleOption(val displayName: String, val smallDp: Int, val mediumDp: Int, val largeDp: Int) {
@@ -19,71 +45,63 @@ enum class CornerStyleOption(val displayName: String, val smallDp: Int, val medi
 }
 
 /**
- * 5-slot full-spectrum platform color customization + typography & geometry tokens.
+ * 5-slot full-spectrum platform color customization + classic Roman serif typography (11sp default) & geometry tokens.
  */
 data class DesignCustomization(
-    val primaryHex: String = "#10E89A",
-    val secondaryHex: String = "#38BDF8",
-    val canvasHex: String = "#0A0D12",
-    val surfaceHex: String = "#121720",
-    val accentHex: String = "#F59E0B",
-    val fontOption: PlatformFontOption = PlatformFontOption.PLUS_JAKARTA,
-    val cornerStyle: CornerStyleOption = CornerStyleOption.ROUNDED
+    val primaryHex: String = "#E5E7EB",
+    val secondaryHex: String = "#9CA3AF",
+    val canvasHex: String = "#0B0D10",
+    val surfaceHex: String = "#14171D",
+    val accentHex: String = "#D1D5DB",
+    val fontOption: PlatformFontOption = PlatformFontOption.TIMES_NEW_ROMAN,
+    val cornerStyle: CornerStyleOption = CornerStyleOption.ROUNDED,
+    val fontSizeSp: Int = 11
 ) {
-    val primaryColor: Color get() = parseHexColor(primaryHex, SovereignEmerald)
-    val secondaryColor: Color get() = parseHexColor(secondaryHex, ElectricCyan)
-    val canvasColor: Color get() = parseHexColor(canvasHex, ObsidianCanvas)
-    val surfaceColor: Color get() = parseHexColor(surfaceHex, ObsidianSurfaceContainer)
-    val accentColor: Color get() = parseHexColor(accentHex, AmberSignal)
+    val primaryColor: Color get() = parseHexColor(primaryHex, Color(0xFFE5E7EB))
+    val secondaryColor: Color get() = parseHexColor(secondaryHex, Color(0xFF9CA3AF))
+    val canvasColor: Color get() = parseHexColor(canvasHex, Color(0xFF0B0D10))
+    val surfaceColor: Color get() = parseHexColor(surfaceHex, Color(0xFF14171D))
+    val accentColor: Color get() = parseHexColor(accentHex, Color(0xFFD1D5DB))
+
+    fun toJsonString(): String = JSONObject()
+        .put("primaryHex", primaryHex)
+        .put("secondaryHex", secondaryHex)
+        .put("canvasHex", canvasHex)
+        .put("surfaceHex", surfaceHex)
+        .put("accentHex", accentHex)
+        .put("fontOption", fontOption.name)
+        .put("cornerStyle", cornerStyle.name)
+        .put("fontSizeSp", fontSizeSp)
+        .toString()
 
     companion object {
-        val presets: List<Pair<String, DesignCustomization>> = listOf(
-            "Obsidian Minimal" to DesignCustomization(
-                primaryHex = "#10E89A",
-                secondaryHex = "#38BDF8",
-                canvasHex = "#0A0D12",
-                surfaceHex = "#121720",
-                accentHex = "#F59E0B",
-                fontOption = PlatformFontOption.PLUS_JAKARTA,
-                cornerStyle = CornerStyleOption.ROUNDED
-            ),
-            "Nordic Minimal" to DesignCustomization(
-                primaryHex = "#059669",
-                secondaryHex = "#0284C7",
-                canvasHex = "#F8FAFC",
-                surfaceHex = "#FFFFFF",
-                accentHex = "#D97706",
-                fontOption = PlatformFontOption.INTER,
-                cornerStyle = CornerStyleOption.ROUNDED
-            ),
-            "Sandstone Editorial" to DesignCustomization(
-                primaryHex = "#0F766E",
-                secondaryHex = "#B45309",
-                canvasHex = "#FAF8F5",
-                surfaceHex = "#FFFFFF",
-                accentHex = "#D97706",
-                fontOption = PlatformFontOption.PLUS_JAKARTA,
-                cornerStyle = CornerStyleOption.BALANCED
-            ),
-            "Midnight Indigo" to DesignCustomization(
-                primaryHex = "#818CF8",
-                secondaryHex = "#22D3EE",
-                canvasHex = "#070A14",
-                surfaceHex = "#101526",
-                accentHex = "#F472B6",
-                fontOption = PlatformFontOption.OUTFIT,
-                cornerStyle = CornerStyleOption.ROUNDED
-            ),
-            "Monochrome Graphite" to DesignCustomization(
-                primaryHex = "#F4F4F5",
-                secondaryHex = "#A1A1AA",
-                canvasHex = "#09090B",
-                surfaceHex = "#141418",
-                accentHex = "#3B82F6",
-                fontOption = PlatformFontOption.INTER,
-                cornerStyle = CornerStyleOption.BALANCED
-            )
-        )
+        const val CUSTOM_PRESET_SLOT_COUNT = 4
+
+        fun fromJsonString(raw: String?): DesignCustomization? {
+            if (raw.isNullOrBlank()) return null
+            return runCatching {
+                val obj = JSONObject(raw)
+                val fontOpt = PlatformFontOption.entries.find { it.name == obj.optString("fontOption") }
+                    ?: PlatformFontOption.TIMES_NEW_ROMAN
+                val corner = CornerStyleOption.entries.find { it.name == obj.optString("cornerStyle") }
+                    ?: CornerStyleOption.ROUNDED
+                DesignCustomization(
+                    primaryHex = normalizeHexOrDefault(obj.optString("primaryHex"), "#E5E7EB"),
+                    secondaryHex = normalizeHexOrDefault(obj.optString("secondaryHex"), "#9CA3AF"),
+                    canvasHex = normalizeHexOrDefault(obj.optString("canvasHex"), "#0B0D10"),
+                    surfaceHex = normalizeHexOrDefault(obj.optString("surfaceHex"), "#14171D"),
+                    accentHex = normalizeHexOrDefault(obj.optString("accentHex"), "#D1D5DB"),
+                    fontOption = fontOpt,
+                    cornerStyle = corner,
+                    fontSizeSp = obj.optInt("fontSizeSp", 11).coerceIn(9, 18)
+                )
+            }.getOrNull()
+        }
+
+        fun normalizeHexOrDefault(raw: String, fallback: String): String {
+            val cleaned = raw.trim().removePrefix("#").uppercase()
+            return if (Regex("^[0-9A-F]{6}$").matches(cleaned)) "#$cleaned" else fallback
+        }
 
         fun parseHexColor(hex: String, fallback: Color): Color {
             val cleaned = hex.trim().removePrefix("#")
@@ -111,6 +129,48 @@ data class DesignCustomization(
                 blue = a.blue * (1f - t) + b.blue * t,
                 alpha = 1f
             )
+        }
+    }
+}
+
+/**
+ * User-fillable custom color & font preset slot (4 empty slots by default for user's own palettes).
+ */
+data class CustomColorPresetSlot(
+    val slotIndex: Int, // 0..3 -> Slot 1..4
+    val name: String = "",
+    val design: DesignCustomization? = null
+) {
+    val isEmpty: Boolean get() = design == null
+    val displayTitle: String get() = name.ifBlank { "Preset ${slotIndex + 1}" }
+
+    fun toJsonString(): String {
+        val obj = JSONObject()
+            .put("slotIndex", slotIndex)
+            .put("name", name)
+        if (design != null) {
+            obj.put("design", JSONObject(design.toJsonString()))
+        }
+        return obj.toString()
+    }
+
+    companion object {
+        fun emptySlots(): List<CustomColorPresetSlot> =
+            (0 until DesignCustomization.CUSTOM_PRESET_SLOT_COUNT).map { CustomColorPresetSlot(slotIndex = it) }
+
+        fun fromJsonString(slotIndex: Int, raw: String?): CustomColorPresetSlot {
+            if (raw.isNullOrBlank()) return CustomColorPresetSlot(slotIndex = slotIndex)
+            return runCatching {
+                val obj = JSONObject(raw)
+                val name = obj.optString("name", "").trim()
+                val designObj = obj.optJSONObject("design")
+                val parsedDesign = if (designObj != null) DesignCustomization.fromJsonString(designObj.toString()) else null
+                CustomColorPresetSlot(
+                    slotIndex = slotIndex,
+                    name = name,
+                    design = parsedDesign
+                )
+            }.getOrDefault(CustomColorPresetSlot(slotIndex = slotIndex))
         }
     }
 }

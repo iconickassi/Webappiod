@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.CornerStyleOption
+import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
 import com.example.ui.theme.PlatformFontOption
 import kotlinx.coroutines.flow.Flow
@@ -53,7 +54,7 @@ data class SovereignSettings(
     val hostAllowlist: String = "127.0.0.1,localhost",
     val webServerPort: Int = 8443,
     val webServerBindLan: Boolean = false,
-    val editorFontSizeSp: Int = 13,
+    val editorFontSizeSp: Int = 11,
     val wordWrap: Boolean = false,
     val autoApplyAgentPatches: Boolean = true,
     val activeAccountId: Long = 1L,
@@ -62,6 +63,7 @@ data class SovereignSettings(
     val allowGithubEgress: Boolean = false,
     val webhookDeployUrl: String = "",
     val design: DesignCustomization = DesignCustomization(),
+    val customColorPresets: List<CustomColorPresetSlot> = CustomColorPresetSlot.emptySlots(),
     // Heavy AI Customization & Master System Prompting
     val masterSystemPrompt: String = DEFAULT_MASTER_SYSTEM_PROMPT,
     val temperature: Float = 0.25f,
@@ -109,6 +111,9 @@ data class SovereignSettings(
     val notifyOnOmaActions: Boolean = true,
     val notifyOnSecurityAlerts: Boolean = true,
     val notifyOnBackups: Boolean = true,
+    val notifyOnTaskComplete: Boolean = true,
+    val notifyOnCriticalErrors: Boolean = true,
+    val notifyOnManualInput: Boolean = true,
     // Platform-Wide Save Checkpoint Telemetry
     val lastPlatformSaveAtMs: Long = 0L,
     val lastPlatformSaveSummary: String = ""
@@ -152,6 +157,11 @@ class SovereignPreferencesRepository(private val context: Context) {
         val DESIGN_ACCENT = stringPreferencesKey("design_accent_hex")
         val DESIGN_FONT = stringPreferencesKey("design_font_option")
         val DESIGN_CORNERS = stringPreferencesKey("design_corner_option")
+        val DESIGN_FONT_SIZE = intPreferencesKey("design_font_size_sp")
+        val CUSTOM_PRESET_0 = stringPreferencesKey("custom_color_preset_0")
+        val CUSTOM_PRESET_1 = stringPreferencesKey("custom_color_preset_1")
+        val CUSTOM_PRESET_2 = stringPreferencesKey("custom_color_preset_2")
+        val CUSTOM_PRESET_3 = stringPreferencesKey("custom_color_preset_3")
         // Heavy AI Controls
         val MASTER_SYS_PROMPT = stringPreferencesKey("ai_master_system_prompt")
         val TEMPERATURE = floatPreferencesKey("ai_temperature")
@@ -199,6 +209,9 @@ class SovereignPreferencesRepository(private val context: Context) {
         val NOTIF_OMA_ACTIONS = booleanPreferencesKey("notif_oma_actions")
         val NOTIF_SECURITY = booleanPreferencesKey("notif_security")
         val NOTIF_BACKUPS = booleanPreferencesKey("notif_backups")
+        val NOTIF_TASK_COMPLETE = booleanPreferencesKey("notif_task_complete")
+        val NOTIF_CRITICAL_ERRORS = booleanPreferencesKey("notif_critical_errors")
+        val NOTIF_MANUAL_INPUT = booleanPreferencesKey("notif_manual_input")
         val LAST_PLATFORM_SAVE_MS = longPreferencesKey("last_platform_save_ms")
         val LAST_PLATFORM_SAVE_SUMMARY = stringPreferencesKey("last_platform_save_summary")
     }
@@ -209,11 +222,17 @@ class SovereignPreferencesRepository(private val context: Context) {
             ?: LlmProviderType.ON_DEVICE_AUTONOMOUS
 
         val fontOption = PlatformFontOption.entries.find { it.name == prefs[Keys.DESIGN_FONT] }
-            ?: PlatformFontOption.PLUS_JAKARTA
+            ?: PlatformFontOption.TIMES_NEW_ROMAN
         val cornerStyle = CornerStyleOption.entries.find { it.name == prefs[Keys.DESIGN_CORNERS] }
             ?: CornerStyleOption.ROUNDED
         val effort = ReasoningEffortLevel.entries.find { it.name == prefs[Keys.REASONING_EFFORT] }
             ?: ReasoningEffortLevel.MAX_DEEP_TRACE
+        val customPresets = listOf(
+            CustomColorPresetSlot.fromJsonString(0, prefs[Keys.CUSTOM_PRESET_0]),
+            CustomColorPresetSlot.fromJsonString(1, prefs[Keys.CUSTOM_PRESET_1]),
+            CustomColorPresetSlot.fromJsonString(2, prefs[Keys.CUSTOM_PRESET_2]),
+            CustomColorPresetSlot.fromJsonString(3, prefs[Keys.CUSTOM_PRESET_3])
+        )
 
         SovereignSettings(
             airGapEnforced = prefs[Keys.AIR_GAP] ?: true,
@@ -225,7 +244,7 @@ class SovereignPreferencesRepository(private val context: Context) {
             hostAllowlist = prefs[Keys.HOST_ALLOWLIST] ?: "127.0.0.1,localhost",
             webServerPort = (prefs[Keys.WEB_PORT] ?: 8443).coerceIn(1024, 65535),
             webServerBindLan = prefs[Keys.WEB_BIND_LAN] ?: false,
-            editorFontSizeSp = (prefs[Keys.FONT_SIZE] ?: 13).coerceIn(10, 22),
+            editorFontSizeSp = (prefs[Keys.FONT_SIZE] ?: 11).coerceIn(9, 22),
             wordWrap = prefs[Keys.WORD_WRAP] ?: false,
             autoApplyAgentPatches = prefs[Keys.AUTO_APPLY] ?: true,
             activeAccountId = prefs[Keys.ACTIVE_ACCOUNT_ID] ?: 1L,
@@ -234,14 +253,16 @@ class SovereignPreferencesRepository(private val context: Context) {
             allowGithubEgress = prefs[Keys.ALLOW_GITHUB] ?: false,
             webhookDeployUrl = prefs[Keys.WEBHOOK_URL] ?: "",
             design = DesignCustomization(
-                primaryHex = prefs[Keys.DESIGN_PRIMARY] ?: "#10E89A",
-                secondaryHex = prefs[Keys.DESIGN_SECONDARY] ?: "#38BDF8",
-                canvasHex = prefs[Keys.DESIGN_CANVAS] ?: "#0A0D12",
-                surfaceHex = prefs[Keys.DESIGN_SURFACE] ?: "#121720",
-                accentHex = prefs[Keys.DESIGN_ACCENT] ?: "#F59E0B",
+                primaryHex = prefs[Keys.DESIGN_PRIMARY] ?: "#E5E7EB",
+                secondaryHex = prefs[Keys.DESIGN_SECONDARY] ?: "#9CA3AF",
+                canvasHex = prefs[Keys.DESIGN_CANVAS] ?: "#0B0D10",
+                surfaceHex = prefs[Keys.DESIGN_SURFACE] ?: "#14171D",
+                accentHex = prefs[Keys.DESIGN_ACCENT] ?: "#D1D5DB",
                 fontOption = fontOption,
-                cornerStyle = cornerStyle
+                cornerStyle = cornerStyle,
+                fontSizeSp = (prefs[Keys.DESIGN_FONT_SIZE] ?: 11).coerceIn(9, 18)
             ),
+            customColorPresets = customPresets,
             masterSystemPrompt = prefs[Keys.MASTER_SYS_PROMPT] ?: SovereignSettings.DEFAULT_MASTER_SYSTEM_PROMPT,
             temperature = (prefs[Keys.TEMPERATURE] ?: 0.25f).coerceIn(0f, 2f),
             topP = (prefs[Keys.TOP_P] ?: 0.90f).coerceIn(0.05f, 1f),
@@ -285,6 +306,9 @@ class SovereignPreferencesRepository(private val context: Context) {
             notifyOnOmaActions = prefs[Keys.NOTIF_OMA_ACTIONS] ?: true,
             notifyOnSecurityAlerts = prefs[Keys.NOTIF_SECURITY] ?: true,
             notifyOnBackups = prefs[Keys.NOTIF_BACKUPS] ?: true,
+            notifyOnTaskComplete = prefs[Keys.NOTIF_TASK_COMPLETE] ?: true,
+            notifyOnCriticalErrors = prefs[Keys.NOTIF_CRITICAL_ERRORS] ?: true,
+            notifyOnManualInput = prefs[Keys.NOTIF_MANUAL_INPUT] ?: true,
             lastPlatformSaveAtMs = prefs[Keys.LAST_PLATFORM_SAVE_MS] ?: 0L,
             lastPlatformSaveSummary = prefs[Keys.LAST_PLATFORM_SAVE_SUMMARY] ?: ""
         )
@@ -427,14 +451,50 @@ class SovereignPreferencesRepository(private val context: Context) {
 
     suspend fun updateDesignCustomization(design: DesignCustomization) {
         context.sovereignDataStore.edit {
-            it[Keys.DESIGN_PRIMARY] = design.primaryHex
-            it[Keys.DESIGN_SECONDARY] = design.secondaryHex
-            it[Keys.DESIGN_CANVAS] = design.canvasHex
-            it[Keys.DESIGN_SURFACE] = design.surfaceHex
-            it[Keys.DESIGN_ACCENT] = design.accentHex
+            it[Keys.DESIGN_PRIMARY] = DesignCustomization.normalizeHexOrDefault(design.primaryHex, "#E5E7EB")
+            it[Keys.DESIGN_SECONDARY] = DesignCustomization.normalizeHexOrDefault(design.secondaryHex, "#9CA3AF")
+            it[Keys.DESIGN_CANVAS] = DesignCustomization.normalizeHexOrDefault(design.canvasHex, "#0B0D10")
+            it[Keys.DESIGN_SURFACE] = DesignCustomization.normalizeHexOrDefault(design.surfaceHex, "#14171D")
+            it[Keys.DESIGN_ACCENT] = DesignCustomization.normalizeHexOrDefault(design.accentHex, "#D1D5DB")
             it[Keys.DESIGN_FONT] = design.fontOption.name
             it[Keys.DESIGN_CORNERS] = design.cornerStyle.name
+            it[Keys.DESIGN_FONT_SIZE] = design.fontSizeSp.coerceIn(9, 18)
         }
+    }
+
+    suspend fun saveCustomColorPreset(slotIndex: Int, name: String, design: DesignCustomization) {
+        val key = presetKeyForIndex(slotIndex) ?: return
+        val normalized = design.copy(
+            primaryHex = DesignCustomization.normalizeHexOrDefault(design.primaryHex, "#E5E7EB"),
+            secondaryHex = DesignCustomization.normalizeHexOrDefault(design.secondaryHex, "#9CA3AF"),
+            canvasHex = DesignCustomization.normalizeHexOrDefault(design.canvasHex, "#0B0D10"),
+            surfaceHex = DesignCustomization.normalizeHexOrDefault(design.surfaceHex, "#14171D"),
+            accentHex = DesignCustomization.normalizeHexOrDefault(design.accentHex, "#D1D5DB"),
+            fontSizeSp = design.fontSizeSp.coerceIn(9, 18)
+        )
+        val slot = CustomColorPresetSlot(
+            slotIndex = slotIndex,
+            name = name.trim().ifBlank { "Preset ${slotIndex + 1}" }.take(28),
+            design = normalized
+        )
+        context.sovereignDataStore.edit {
+            it[key] = slot.toJsonString()
+        }
+    }
+
+    suspend fun clearCustomColorPreset(slotIndex: Int) {
+        val key = presetKeyForIndex(slotIndex) ?: return
+        context.sovereignDataStore.edit {
+            it.remove(key)
+        }
+    }
+
+    private fun presetKeyForIndex(slotIndex: Int): Preferences.Key<String>? = when (slotIndex) {
+        0 -> Keys.CUSTOM_PRESET_0
+        1 -> Keys.CUSTOM_PRESET_1
+        2 -> Keys.CUSTOM_PRESET_2
+        3 -> Keys.CUSTOM_PRESET_3
+        else -> null
     }
 
     suspend fun saveVaultPassphrase(
@@ -490,13 +550,19 @@ class SovereignPreferencesRepository(private val context: Context) {
         notificationsEnabled: Boolean,
         notifyOnOmaActions: Boolean,
         notifyOnSecurityAlerts: Boolean,
-        notifyOnBackups: Boolean
+        notifyOnBackups: Boolean,
+        notifyOnTaskComplete: Boolean = true,
+        notifyOnCriticalErrors: Boolean = true,
+        notifyOnManualInput: Boolean = true
     ) {
         context.sovereignDataStore.edit {
             it[Keys.NOTIF_ENABLED] = notificationsEnabled
             it[Keys.NOTIF_OMA_ACTIONS] = notifyOnOmaActions
             it[Keys.NOTIF_SECURITY] = notifyOnSecurityAlerts
             it[Keys.NOTIF_BACKUPS] = notifyOnBackups
+            it[Keys.NOTIF_TASK_COMPLETE] = notifyOnTaskComplete
+            it[Keys.NOTIF_CRITICAL_ERRORS] = notifyOnCriticalErrors
+            it[Keys.NOTIF_MANUAL_INPUT] = notifyOnManualInput
         }
     }
 
@@ -518,13 +584,20 @@ class SovereignPreferencesRepository(private val context: Context) {
             it[Keys.WORD_WRAP] = settings.wordWrap
             it[Keys.AUTO_APPLY] = settings.autoApplyAgentPatches
             it[Keys.ACTIVE_ACCOUNT_ID] = settings.activeAccountId
-            it[Keys.DESIGN_PRIMARY] = settings.design.primaryHex
-            it[Keys.DESIGN_SECONDARY] = settings.design.secondaryHex
-            it[Keys.DESIGN_CANVAS] = settings.design.canvasHex
-            it[Keys.DESIGN_SURFACE] = settings.design.surfaceHex
-            it[Keys.DESIGN_ACCENT] = settings.design.accentHex
+            it[Keys.DESIGN_PRIMARY] = DesignCustomization.normalizeHexOrDefault(settings.design.primaryHex, "#E5E7EB")
+            it[Keys.DESIGN_SECONDARY] = DesignCustomization.normalizeHexOrDefault(settings.design.secondaryHex, "#9CA3AF")
+            it[Keys.DESIGN_CANVAS] = DesignCustomization.normalizeHexOrDefault(settings.design.canvasHex, "#0B0D10")
+            it[Keys.DESIGN_SURFACE] = DesignCustomization.normalizeHexOrDefault(settings.design.surfaceHex, "#14171D")
+            it[Keys.DESIGN_ACCENT] = DesignCustomization.normalizeHexOrDefault(settings.design.accentHex, "#D1D5DB")
             it[Keys.DESIGN_FONT] = settings.design.fontOption.name
             it[Keys.DESIGN_CORNERS] = settings.design.cornerStyle.name
+            it[Keys.DESIGN_FONT_SIZE] = settings.design.fontSizeSp.coerceIn(9, 18)
+            settings.customColorPresets.forEach { slot ->
+                val pKey = presetKeyForIndex(slot.slotIndex)
+                if (pKey != null) {
+                    if (slot.design != null) it[pKey] = slot.toJsonString() else it.remove(pKey)
+                }
+            }
             it[Keys.OMA_ENABLED] = settings.omaEnabled
             it[Keys.OMA_PERSONA_NAME] = settings.omaPersonaName.trim().ifBlank { "OMa" }
             it[Keys.OMA_AUTONOMY_MODE] = settings.omaAutonomyMode.trim().ifBlank { "FULL_AUTONOMOUS" }
@@ -534,6 +607,9 @@ class SovereignPreferencesRepository(private val context: Context) {
             it[Keys.NOTIF_OMA_ACTIONS] = settings.notifyOnOmaActions
             it[Keys.NOTIF_SECURITY] = settings.notifyOnSecurityAlerts
             it[Keys.NOTIF_BACKUPS] = settings.notifyOnBackups
+            it[Keys.NOTIF_TASK_COMPLETE] = settings.notifyOnTaskComplete
+            it[Keys.NOTIF_CRITICAL_ERRORS] = settings.notifyOnCriticalErrors
+            it[Keys.NOTIF_MANUAL_INPUT] = settings.notifyOnManualInput
             it[Keys.LAST_PLATFORM_SAVE_MS] = savedAtMs
             it[Keys.LAST_PLATFORM_SAVE_SUMMARY] = saveSummary.take(260)
         }

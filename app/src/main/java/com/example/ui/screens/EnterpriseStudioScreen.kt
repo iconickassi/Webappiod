@@ -108,6 +108,7 @@ import com.example.ui.components.SovereignCard
 import com.example.ui.components.StatusBeaconPill
 import com.example.ui.theme.AmberSignal
 import com.example.ui.theme.CrimsonLock
+import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -213,7 +214,13 @@ fun EnterpriseStudioScreen(
     onCaptureActiveProjectAsTemplate: (String, String, String) -> Unit,
     onDeleteBoilerplateTemplate: (Long) -> Unit,
     onLaunchProjectFromTemplate: (String, String, Long) -> Unit,
-    onUpdateDesign: (DesignCustomization) -> Unit,
+    savedDesign: DesignCustomization,
+    onPreviewDesign: (DesignCustomization) -> Unit,
+    onSaveDesign: (DesignCustomization) -> Unit,
+    onDiscardDesign: () -> Unit,
+    onSaveCustomPreset: (Int, String, DesignCustomization) -> Unit,
+    onApplyCustomPreset: (CustomColorPresetSlot) -> Unit,
+    onClearCustomPreset: (Int) -> Unit,
     onSetAirGap: (Boolean) -> Unit,
     onSetAllowLanLlm: (Boolean) -> Unit,
     onSaveLlmConfig: (LlmProviderType, String, String, String, String) -> Unit,
@@ -504,8 +511,15 @@ fun EnterpriseStudioScreen(
                     EnterpriseSection.DESIGN_STUDIO -> {
                         item {
                             DesignStudioPanel(
-                                design = settings.design,
-                                onUpdateDesign = onUpdateDesign
+                                savedDesign = savedDesign,
+                                liveDesign = settings.design,
+                                customPresets = settings.customColorPresets,
+                                onPreviewDesign = onPreviewDesign,
+                                onSaveDesign = onSaveDesign,
+                                onDiscardDesign = onDiscardDesign,
+                                onSaveCustomPreset = onSaveCustomPreset,
+                                onApplyCustomPreset = onApplyCustomPreset,
+                                onClearCustomPreset = onClearCustomPreset
                             )
                         }
                     }

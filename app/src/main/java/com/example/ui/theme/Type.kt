@@ -8,32 +8,46 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
-val SpaceGroteskFontFamily = FontFamily(
-    Font(R.font.space_grotesk, FontWeight.Normal),
-    Font(R.font.space_grotesk, FontWeight.Medium),
-    Font(R.font.space_grotesk, FontWeight.SemiBold),
-    Font(R.font.space_grotesk, FontWeight.Bold)
+val TimesNewRomanFontFamily = FontFamily(
+    Font(R.font.tinos, FontWeight.Normal),
+    Font(R.font.tinos, FontWeight.Medium),
+    Font(R.font.tinos, FontWeight.SemiBold),
+    Font(R.font.tinos, FontWeight.Bold)
 )
 
-val InterFontFamily = FontFamily(
-    Font(R.font.inter, FontWeight.Normal),
-    Font(R.font.inter, FontWeight.Medium),
-    Font(R.font.inter, FontWeight.SemiBold),
-    Font(R.font.inter, FontWeight.Bold)
+val EbGaramondFontFamily = FontFamily(
+    Font(R.font.eb_garamond, FontWeight.Normal),
+    Font(R.font.eb_garamond, FontWeight.Medium),
+    Font(R.font.eb_garamond, FontWeight.SemiBold),
+    Font(R.font.eb_garamond, FontWeight.Bold)
 )
 
-val OutfitFontFamily = FontFamily(
-    Font(R.font.outfit, FontWeight.Normal),
-    Font(R.font.outfit, FontWeight.Medium),
-    Font(R.font.outfit, FontWeight.SemiBold),
-    Font(R.font.outfit, FontWeight.Bold)
+val PlayfairDisplayFontFamily = FontFamily(
+    Font(R.font.playfair_display, FontWeight.Normal),
+    Font(R.font.playfair_display, FontWeight.Medium),
+    Font(R.font.playfair_display, FontWeight.SemiBold),
+    Font(R.font.playfair_display, FontWeight.Bold)
 )
 
-val PlusJakartaFontFamily = FontFamily(
-    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans, FontWeight.Bold)
+val LibreBaskervilleFontFamily = FontFamily(
+    Font(R.font.libre_baskerville, FontWeight.Normal),
+    Font(R.font.libre_baskerville, FontWeight.Medium),
+    Font(R.font.libre_baskerville, FontWeight.SemiBold),
+    Font(R.font.libre_baskerville, FontWeight.Bold)
+)
+
+val LoraFontFamily = FontFamily(
+    Font(R.font.lora, FontWeight.Normal),
+    Font(R.font.lora, FontWeight.Medium),
+    Font(R.font.lora, FontWeight.SemiBold),
+    Font(R.font.lora, FontWeight.Bold)
+)
+
+val CinzelFontFamily = FontFamily(
+    Font(R.font.cinzel, FontWeight.Normal),
+    Font(R.font.cinzel, FontWeight.Medium),
+    Font(R.font.cinzel, FontWeight.SemiBold),
+    Font(R.font.cinzel, FontWeight.Bold)
 )
 
 val JetBrainsMonoFontFamily = FontFamily(
@@ -43,111 +57,131 @@ val JetBrainsMonoFontFamily = FontFamily(
 )
 
 fun fontFamilyFor(option: PlatformFontOption): FontFamily = when (option) {
-    PlatformFontOption.SPACE_GROTESK -> SpaceGroteskFontFamily
-    PlatformFontOption.INTER -> InterFontFamily
-    PlatformFontOption.OUTFIT -> OutfitFontFamily
-    PlatformFontOption.PLUS_JAKARTA -> PlusJakartaFontFamily
-    PlatformFontOption.JETBRAINS_MONO -> JetBrainsMonoFontFamily
+    PlatformFontOption.TIMES_NEW_ROMAN -> TimesNewRomanFontFamily
+    PlatformFontOption.EB_GARAMOND -> EbGaramondFontFamily
+    PlatformFontOption.PLAYFAIR_DISPLAY -> PlayfairDisplayFontFamily
+    PlatformFontOption.LIBRE_BASKERVILLE -> LibreBaskervilleFontFamily
+    PlatformFontOption.LORA -> LoraFontFamily
+    PlatformFontOption.CINZEL -> CinzelFontFamily
 }
 
-fun buildAegisTypography(option: PlatformFontOption): Typography {
-    val displayFamily = fontFamilyFor(option)
-    val bodyFamily = when (option) {
-        PlatformFontOption.JETBRAINS_MONO -> JetBrainsMonoFontFamily
-        PlatformFontOption.OUTFIT -> OutfitFontFamily
-        PlatformFontOption.PLUS_JAKARTA -> PlusJakartaFontFamily
-        else -> InterFontFamily
-    }
+/**
+ * Uniform 11sp typography scale applying the user's selected Times New Roman / Roman serif font
+ * across every display, headline, title, body, and label token in the app.
+ */
+fun buildAegisTypography(
+    option: PlatformFontOption,
+    fontSizeSp: Int = 11
+): Typography {
+    val chosenFamily = fontFamilyFor(option)
+    val sz = fontSizeSp.coerceIn(9, 18).sp
+    val lh = (fontSizeSp.coerceIn(9, 18) + 4).sp
     return Typography(
         displayLarge = TextStyle(
-            fontFamily = displayFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 34.sp,
-            lineHeight = 40.sp,
-            letterSpacing = (-0.5).sp
+            fontSize = sz,
+            lineHeight = lh,
+            letterSpacing = 0.sp
+        ),
+        displayMedium = TextStyle(
+            fontFamily = chosenFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = sz,
+            lineHeight = lh
+        ),
+        displaySmall = TextStyle(
+            fontFamily = chosenFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = sz,
+            lineHeight = lh
         ),
         headlineLarge = TextStyle(
-            fontFamily = displayFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 26.sp,
-            lineHeight = 32.sp,
-            letterSpacing = (-0.3).sp
+            fontSize = sz,
+            lineHeight = lh
         ),
         headlineMedium = TextStyle(
-            fontFamily = displayFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 21.sp,
-            lineHeight = 27.sp,
-            letterSpacing = (-0.2).sp
+            fontSize = sz,
+            lineHeight = lh
+        ),
+        headlineSmall = TextStyle(
+            fontFamily = chosenFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = sz,
+            lineHeight = lh
         ),
         titleLarge = TextStyle(
-            fontFamily = displayFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 18.sp,
-            lineHeight = 24.sp
+            fontSize = sz,
+            lineHeight = lh
         ),
         titleMedium = TextStyle(
-            fontFamily = displayFamily,
-            fontWeight = FontWeight.Medium,
-            fontSize = 15.sp,
-            lineHeight = 20.sp,
+            fontFamily = chosenFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = sz,
+            lineHeight = lh,
             letterSpacing = 0.1.sp
         ),
         titleSmall = TextStyle(
-            fontFamily = bodyFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            letterSpacing = 0.2.sp
+            fontSize = sz,
+            lineHeight = lh,
+            letterSpacing = 0.15.sp
         ),
         bodyLarge = TextStyle(
-            fontFamily = bodyFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.Normal,
-            fontSize = 15.sp,
-            lineHeight = 22.sp
+            fontSize = sz,
+            lineHeight = lh
         ),
         bodyMedium = TextStyle(
-            fontFamily = bodyFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.Normal,
-            fontSize = 13.sp,
-            lineHeight = 19.sp
+            fontSize = sz,
+            lineHeight = lh
         ),
         bodySmall = TextStyle(
-            fontFamily = bodyFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.Normal,
-            fontSize = 12.sp,
-            lineHeight = 16.sp
+            fontSize = sz,
+            lineHeight = lh
         ),
         labelLarge = TextStyle(
-            fontFamily = bodyFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
+            fontSize = sz,
+            lineHeight = lh,
             letterSpacing = 0.2.sp
         ),
         labelMedium = TextStyle(
-            fontFamily = JetBrainsMonoFontFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.Medium,
-            fontSize = 11.sp,
-            lineHeight = 15.sp,
-            letterSpacing = 0.4.sp
+            fontSize = sz,
+            lineHeight = lh,
+            letterSpacing = 0.25.sp
         ),
         labelSmall = TextStyle(
-            fontFamily = JetBrainsMonoFontFamily,
+            fontFamily = chosenFamily,
             fontWeight = FontWeight.Medium,
-            fontSize = 10.sp,
-            lineHeight = 14.sp,
-            letterSpacing = 0.5.sp
+            fontSize = sz,
+            lineHeight = lh,
+            letterSpacing = 0.3.sp
         )
     )
 }
 
-val AegisTypography: Typography = buildAegisTypography(PlatformFontOption.SPACE_GROTESK)
+val AegisTypography: Typography = buildAegisTypography(PlatformFontOption.TIMES_NEW_ROMAN, fontSizeSp = 11)
 
 fun codeEditorTextStyle(fontSizeSp: Int): TextStyle = TextStyle(
     fontFamily = JetBrainsMonoFontFamily,
     fontWeight = FontWeight.Normal,
     fontSize = fontSizeSp.sp,
-    lineHeight = (fontSizeSp * 1.48f).sp,
+    lineHeight = (fontSizeSp * 1.45f).sp,
     letterSpacing = 0.sp
 )

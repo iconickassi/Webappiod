@@ -11,6 +11,7 @@ import com.example.data.local.AgentCommandLogEntity
 import com.example.data.local.AgentStatusLogEntity
 import com.example.data.local.AiOpsPolicyEntity
 import com.example.data.local.AiTraceEventEntity
+import com.example.data.local.AutonomousOpsRunEntity
 import com.example.data.local.BackupExportRecordEntity
 import com.example.data.local.ConnectedPlatformEntity
 import com.example.data.local.CryptoAuditLedgerEntity
@@ -74,6 +75,7 @@ import com.example.engine.telemetry.SovereignNotificationManager
 import com.example.engine.telemetry.TraceBackupExportManager
 import com.example.engine.web.EmbeddedWebIdeServer
 import com.example.engine.web.WebServerState
+import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -81,6 +83,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -128,10 +131,36 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val notificationManager = SovereignNotificationManager(application, repository)
     private val omaEngine = OperationsManagerEngine(repository, notificationManager)
 
-    val settings: StateFlow<SovereignSettings> = prefsRepo.settingsFlow.stateIn(
+    private val persistedSettings: StateFlow<SovereignSettings> = prefsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = SovereignSettings()
+    )
+
+    private val _liveDesignDraft = MutableStateFlow<DesignCustomization?>(null)
+
+    val settings: StateFlow<SovereignSettings> = combine(persistedSettings, _liveDesignDraft) { persisted, draft ->
+        if (draft != null) persisted.copy(design = draft) else persisted
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = SovereignSettings()
+    )
+
+    val savedDesign: StateFlow<DesignCustomization> = persistedSettings
+        .map { it.design }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = DesignCustomization()
+        )
+
+    val hasUnsavedDesignChanges: StateFlow<Boolean> = combine(persistedSettings, _liveDesignDraft) { persisted, draft ->
+        draft != null && draft != persisted.design
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = false
     )
 
     private val webServer = EmbeddedWebIdeServer(
@@ -232,6 +261,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     @OptIn(ExperimentalCoroutinesApi::class)
     val projectTasks: StateFlow<List<WorkspaceTaskEntity>> = _selectedProjectId
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else repository.observeTasksForProject(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val accountTasks: StateFlow<List<WorkspaceTaskEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeTasksForAccount(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val accountOpsRuns: StateFlow<List<AutonomousOpsRunEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeOpsRunsForAccount(accId) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isVaultUnlocked = MutableStateFlow(true)
@@ -641,6 +680,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     repository.saveFile(projectId, _editorBuffer.value.activeFilePath!!, _editorBuffer.value.content, actor = "IDE_AUTOSAVE")
                     _editorBuffer.update { it.copy(isDirty = false) }
                 }
+                val currentSettings = settings.value
                 val result = agentEngine.executeOperatorCommand(
                     accountId = _selectedAccountId.value,
                     projectId = projectId,
@@ -648,12 +688,64 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     attachments = attachments,
                     activeFilePath = _editorBuffer.value.activeFilePath,
                     workforce = workforce.value,
-                    settings = settings.value
+                    settings = currentSettings
                 )
                 rebuildPreviewBundle(repository.getFilesOnce(projectId))
                 if (result.patches.isNotEmpty()) {
+                    if (currentSettings.autoApplyAgentPatches) {
+                        notificationManager.notifyMajorTaskCompleted(
+                            accountId = _selectedAccountId.value,
+                            agentName = "Aegis Primary Operator",
+                            taskTitle = "Built ${result.patches.size} workspace file(s)",
+                            summary = "Generated and applied ${result.patches.joinToString(", ") { it.relativePath }.take(220)}",
+                            actionTarget = "OPERATOR",
+                            settings = currentSettings
+                        )
+                    } else {
+                        notificationManager.notifyManualInputRequired(
+                            accountId = _selectedAccountId.value,
+                            agentName = "Aegis Primary Operator",
+                            promptTitle = "Review ${result.patches.size} file patch(es)",
+                            reason = "Auto-apply is disabled. Inspect and approve generated patches for: ${result.patches.joinToString(", ") { it.relativePath }.take(200)}",
+                            actionTarget = "OPERATOR",
+                            settings = currentSettings
+                        )
+                    }
                     showMessage("Operator built ${result.patches.size} file(s) — Live Preview ready")
                 }
+            } catch (t: Throwable) {
+                val errMsg = t.message ?: "Unexpected Primary Operator execution error"
+                repository.recordAgentCommandLog(
+                    AgentCommandLogEntity(
+                        accountId = _selectedAccountId.value,
+                        projectId = projectId,
+                        agentName = "Aegis Primary Operator",
+                        actionType = "OPERATOR_COMMAND",
+                        commandInput = prompt.take(240),
+                        target = "Project#$projectId",
+                        status = "FAILED",
+                        detailSummary = errMsg.take(360),
+                        auditPayload = t.stackTraceToString().take(800),
+                        durationMs = 1L
+                    )
+                )
+                repository.recordAgentStatusTransition(
+                    accountId = _selectedAccountId.value,
+                    agentName = "Aegis Primary Operator",
+                    agentRole = "PRIMARY_OPERATOR",
+                    newStatus = "ERROR",
+                    activeTask = prompt.take(80),
+                    detail = errMsg.take(240)
+                )
+                notificationManager.notifyCriticalError(
+                    accountId = _selectedAccountId.value,
+                    agentName = "Aegis Primary Operator",
+                    errorTitle = "Command execution failed",
+                    errorDetails = errMsg,
+                    actionTarget = "OPERATOR",
+                    settings = settings.value
+                )
+                showMessage("Operator error: $errMsg")
             } finally {
                 _isOperatorBusy.value = false
             }
@@ -916,6 +1008,19 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTaskStatus(taskId: Long, status: String) {
         viewModelScope.launch {
             repository.updateTaskStatus(taskId, status)
+            if (status.equals("DONE", ignoreCase = true)) {
+                val completedTask = repository.getTaskById(taskId)
+                if (completedTask != null) {
+                    notificationManager.notifyMajorTaskCompleted(
+                        accountId = _selectedAccountId.value,
+                        agentName = completedTask.assignedAgentName.ifBlank { "Aegis Primary Operator" },
+                        taskTitle = completedTask.title,
+                        summary = "Marked [${completedTask.category} · ${completedTask.priority}] task DONE.",
+                        actionTarget = "OPERATOR",
+                        settings = settings.value
+                    )
+                }
+            }
         }
     }
 
@@ -1253,6 +1358,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 if (repoOverride.isNotBlank()) {
                     repository.linkGithubRepo(projectId, repoOverride.trim(), branchOverride.trim().ifBlank { "main" })
                 }
+                val currentSettings = settings.value
                 val result = devOpsEngine.launchPlaybook(
                     accountId = _selectedAccountId.value,
                     projectId = projectId,
@@ -1262,10 +1368,22 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     branchOverride = branchOverride,
                     commitMessage = commitMsg,
                     workforce = workforce.value,
-                    settings = settings.value
+                    settings = currentSettings
                 )
+                emitOpsRunDeviceAlert(result.entity, currentSettings)
                 _opsLiveStatus.value = "${result.entity.status}: ${result.entity.summary}"
                 showMessage(result.entity.summary)
+            } catch (t: Throwable) {
+                val errMsg = t.message ?: "Autonomous DevOps playbook failed"
+                notificationManager.notifyCriticalError(
+                    accountId = _selectedAccountId.value,
+                    agentName = "Autonomous DevOps",
+                    errorTitle = playbook.title,
+                    errorDetails = errMsg,
+                    actionTarget = "AI_OPS",
+                    settings = settings.value
+                )
+                showMessage("Playbook error: $errMsg")
             } finally {
                 _isOpsBusy.value = false
             }
@@ -1278,14 +1396,58 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             _isOpsBusy.value = true
             _opsLiveStatus.value = "Executing approved DevOps run #$runId..."
             try {
-                val res = devOpsEngine.approveAndExecuteRun(runId, workforce.value, settings.value)
+                val currentSettings = settings.value
+                val res = devOpsEngine.approveAndExecuteRun(runId, workforce.value, currentSettings)
                 if (res != null) {
+                    emitOpsRunDeviceAlert(res.entity, currentSettings)
                     _opsLiveStatus.value = "${res.entity.status}: ${res.entity.summary}"
                     showMessage(res.entity.summary)
                 }
+            } catch (t: Throwable) {
+                val errMsg = t.message ?: "Approved pipeline failed"
+                notificationManager.notifyCriticalError(
+                    accountId = _selectedAccountId.value,
+                    agentName = "Autonomous DevOps",
+                    errorTitle = "Pipeline #$runId failed",
+                    errorDetails = errMsg,
+                    actionTarget = "AI_OPS",
+                    settings = settings.value
+                )
+                showMessage("Pipeline error: $errMsg")
             } finally {
                 _isOpsBusy.value = false
             }
+        }
+    }
+
+    private suspend fun emitOpsRunDeviceAlert(run: AutonomousOpsRunEntity, currentSettings: SovereignSettings) {
+        when (run.status.uppercase()) {
+            "PENDING_APPROVAL" -> notificationManager.notifyManualInputRequired(
+                accountId = _selectedAccountId.value,
+                agentName = run.assignedAgent.ifBlank { "Autonomous DevOps" },
+                promptTitle = "Approve ${run.title}",
+                reason = "${run.summary} Open AI Ops to approve or reject.",
+                actionTarget = "AI_OPS",
+                settings = currentSettings
+            )
+
+            "SUCCEEDED" -> notificationManager.notifyMajorTaskCompleted(
+                accountId = _selectedAccountId.value,
+                agentName = run.assignedAgent.ifBlank { "Autonomous DevOps" },
+                taskTitle = run.title,
+                summary = run.summary,
+                actionTarget = "AI_OPS",
+                settings = currentSettings
+            )
+
+            "FAILED", "PARTIAL_BLOCKED" -> notificationManager.notifyCriticalError(
+                accountId = _selectedAccountId.value,
+                agentName = run.assignedAgent.ifBlank { "Autonomous DevOps" },
+                errorTitle = run.title,
+                errorDetails = run.summary,
+                actionTarget = "AI_OPS",
+                settings = currentSettings
+            )
         }
     }
 
@@ -1394,10 +1556,96 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         showMessage("Dispatched Issue #${issue.number} to Primary Operator")
     }
 
-    // --- Live Design System ---
-    fun updateDesignCustomization(design: DesignCustomization) {
+    // --- Live Design System & 4 User-Custom Color Preset Slots ---
+    fun previewDesignCustomization(design: DesignCustomization) {
+        _liveDesignDraft.value = design
+    }
+
+    fun discardDesignDraft() {
+        _liveDesignDraft.value = null
+        showMessage("Reverted unsaved color & font changes")
+    }
+
+    fun saveDesignCustomization(design: DesignCustomization) {
+        _liveDesignDraft.value = design
         viewModelScope.launch {
-            prefsRepo.updateDesignCustomization(design)
+            val normalized = design.copy(
+                primaryHex = DesignCustomization.normalizeHexOrDefault(design.primaryHex, "#E5E7EB"),
+                secondaryHex = DesignCustomization.normalizeHexOrDefault(design.secondaryHex, "#9CA3AF"),
+                canvasHex = DesignCustomization.normalizeHexOrDefault(design.canvasHex, "#0B0D10"),
+                surfaceHex = DesignCustomization.normalizeHexOrDefault(design.surfaceHex, "#14171D"),
+                accentHex = DesignCustomization.normalizeHexOrDefault(design.accentHex, "#D1D5DB"),
+                fontSizeSp = design.fontSizeSp.coerceIn(9, 18)
+            )
+            prefsRepo.updateDesignCustomization(normalized)
+            _liveDesignDraft.value = null
+            repository.recordAgentCommandLog(
+                AgentCommandLogEntity(
+                    accountId = _selectedAccountId.value,
+                    projectId = _selectedProjectId.value ?: 0L,
+                    agentName = "Design Studio",
+                    actionType = "DESIGN_SAVE",
+                    commandInput = "Save Colors & Fonts (${normalized.fontOption.displayName} ${normalized.fontSizeSp}sp)",
+                    target = "${normalized.primaryHex}/${normalized.canvasHex}/${normalized.surfaceHex}",
+                    status = "SUCCESS",
+                    detailSummary = "Persisted 5-color palette, ${normalized.fontOption.displayName} at ${normalized.fontSizeSp}sp, and ${normalized.cornerStyle.displayName} corners.",
+                    auditPayload = normalized.toJsonString(),
+                    durationMs = 1L
+                )
+            )
+            showMessage("Saved colors & fonts (${normalized.fontOption.displayName} · ${normalized.fontSizeSp}sp)")
+        }
+    }
+
+    fun updateDesignCustomization(design: DesignCustomization) {
+        saveDesignCustomization(design)
+    }
+
+    fun saveCustomColorPreset(slotIndex: Int, name: String, design: DesignCustomization) {
+        if (slotIndex !in 0 until DesignCustomization.CUSTOM_PRESET_SLOT_COUNT) return
+        val normalized = design.copy(
+            primaryHex = DesignCustomization.normalizeHexOrDefault(design.primaryHex, "#E5E7EB"),
+            secondaryHex = DesignCustomization.normalizeHexOrDefault(design.secondaryHex, "#9CA3AF"),
+            canvasHex = DesignCustomization.normalizeHexOrDefault(design.canvasHex, "#0B0D10"),
+            surfaceHex = DesignCustomization.normalizeHexOrDefault(design.surfaceHex, "#14171D"),
+            accentHex = DesignCustomization.normalizeHexOrDefault(design.accentHex, "#D1D5DB"),
+            fontSizeSp = design.fontSizeSp.coerceIn(9, 18)
+        )
+        val cleanName = name.trim().ifBlank { "Preset ${slotIndex + 1}" }
+        _liveDesignDraft.value = normalized
+        viewModelScope.launch {
+            prefsRepo.saveCustomColorPreset(slotIndex, cleanName, normalized)
+            prefsRepo.updateDesignCustomization(normalized)
+            _liveDesignDraft.value = null
+            repository.recordAgentCommandLog(
+                AgentCommandLogEntity(
+                    accountId = _selectedAccountId.value,
+                    projectId = _selectedProjectId.value ?: 0L,
+                    agentName = "Design Studio",
+                    actionType = "DESIGN_PRESET_SAVE",
+                    commandInput = "Save custom preset '$cleanName' to Slot ${slotIndex + 1}",
+                    target = "Preset Slot ${slotIndex + 1}",
+                    status = "SUCCESS",
+                    detailSummary = "Saved '$cleanName' (${normalized.primaryHex}, ${normalized.canvasHex}, ${normalized.fontOption.displayName} ${normalized.fontSizeSp}sp).",
+                    auditPayload = normalized.toJsonString(),
+                    durationMs = 1L
+                )
+            )
+            showMessage("Saved '$cleanName' to Preset Slot ${slotIndex + 1}")
+        }
+    }
+
+    fun applyCustomColorPreset(slot: CustomColorPresetSlot) {
+        val targetDesign = slot.design ?: return
+        saveDesignCustomization(targetDesign)
+        showMessage("Applied & saved '${slot.displayTitle}'")
+    }
+
+    fun clearCustomColorPreset(slotIndex: Int) {
+        if (slotIndex !in 0 until DesignCustomization.CUSTOM_PRESET_SLOT_COUNT) return
+        viewModelScope.launch {
+            prefsRepo.clearCustomColorPreset(slotIndex)
+            showMessage("Cleared Preset Slot ${slotIndex + 1}")
         }
     }
 
@@ -1813,6 +2061,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val report = repository.verifyCryptoAuditLedgerIntegrity()
             _ledgerVerification.value = report
             _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+            if (!report.isIntact) {
+                notificationManager.notifyCriticalError(
+                    accountId = _selectedAccountId.value,
+                    agentName = "Cryptographic Ledger",
+                    errorTitle = "Hash chain mismatch",
+                    errorDetails = "SHA-256 verification failed at sequence #${report.brokenAtSequence}. Inspect audit ledger immediately.",
+                    actionTarget = "ENTERPRISE",
+                    settings = settings.value
+                )
+            }
             showMessage(
                 if (report.isIntact) "SHA-256 Ledger INTACT (${report.totalEntries} blocks, head ${report.headHash.take(12)})"
                 else "ALERT: Ledger hash mismatch at block #${report.brokenAtSequence}"
@@ -2156,6 +2414,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
             prefsRepo.resetToCleanProductionDefaults(preserveBackupEmail = true)
+            _liveDesignDraft.value = null
             val cleanAccountId = repository.factoryResetToCleanProductionSlate()
             _isVaultUnlocked.value = true
             _vaultAuthError.value = null
@@ -2212,6 +2471,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
                     override suspend fun onApplyThemePreset(presetName: String, design: DesignCustomization) {
                         prefsRepo.updateDesignCustomization(design)
+                        _liveDesignDraft.value = null
                     }
 
                     override suspend fun onTriggerBackupNow(): String {
@@ -2351,16 +2611,22 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         notificationsEnabled: Boolean,
         notifyOnOmaActions: Boolean,
         notifyOnSecurityAlerts: Boolean,
-        notifyOnBackups: Boolean
+        notifyOnBackups: Boolean,
+        notifyOnTaskComplete: Boolean = true,
+        notifyOnCriticalErrors: Boolean = true,
+        notifyOnManualInput: Boolean = true
     ) {
         viewModelScope.launch {
             prefsRepo.updateNotificationSettings(
                 notificationsEnabled = notificationsEnabled,
                 notifyOnOmaActions = notifyOnOmaActions,
                 notifyOnSecurityAlerts = notifyOnSecurityAlerts,
-                notifyOnBackups = notifyOnBackups
+                notifyOnBackups = notifyOnBackups,
+                notifyOnTaskComplete = notifyOnTaskComplete,
+                notifyOnCriticalErrors = notifyOnCriticalErrors,
+                notifyOnManualInput = notifyOnManualInput
             )
-            showMessage("Updated notification preferences")
+            showMessage("Updated device notification service channels")
         }
     }
 
@@ -2368,21 +2634,68 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         _hasNotificationPermission.value = notificationManager.hasSystemNotificationPermission()
     }
 
+    fun handleSystemNotificationRoute(navTarget: String?, alertId: Long) {
+        viewModelScope.launch {
+            if (alertId > 0L) {
+                repository.markNotificationRead(alertId)
+            }
+            val dest = when (navTarget?.uppercase()) {
+                "OPERATOR" -> IdeDestination.OPERATOR
+                "WORKSPACE" -> IdeDestination.WORKSPACE
+                "AI_OPS" -> IdeDestination.AI_OPS
+                "WEB_BRIDGE" -> IdeDestination.WEB_BRIDGE
+                "ENTERPRISE" -> IdeDestination.ENTERPRISE
+                else -> IdeDestination.OMA
+            }
+            _omaPendingNavigation.value = dest
+        }
+    }
+
     fun sendTestNotification() {
+        sendTestAlertByType(SovereignNotificationManager.CATEGORY_TASK_COMPLETE)
+    }
+
+    fun sendTestAlertByType(alertCategory: String) {
         viewModelScope.launch {
             val s = settings.value
-            notificationManager.emit(
-                accountId = _selectedAccountId.value,
-                category = "OMA_ACTION",
-                severity = "SUCCESS",
-                title = "${s.omaPersonaName.ifBlank { "OMa" }} · System Online",
-                message = "Autonomous operations manager and sovereign notification channel verified.",
-                actionTarget = "OMA",
-                settings = s
-            )
+            val persona = s.omaPersonaName.ifBlank { "OMa" }
+            val receipt = when (alertCategory) {
+                SovereignNotificationManager.CATEGORY_CRITICAL_ERROR -> {
+                    notificationManager.notifyCriticalError(
+                        accountId = _selectedAccountId.value,
+                        agentName = persona,
+                        errorTitle = "Diagnostic Error Check",
+                        errorDetails = "High-priority critical error channel verified. Device banners will alert immediately on agent or ledger faults.",
+                        actionTarget = "OMA",
+                        settings = s
+                    )
+                }
+
+                SovereignNotificationManager.CATEGORY_MANUAL_INPUT -> {
+                    notificationManager.notifyManualInputRequired(
+                        accountId = _selectedAccountId.value,
+                        agentName = persona,
+                        promptTitle = "Approval Gate Check",
+                        reason = "Manual input alert channel verified. You will be alerted whenever an autonomous agent pauses for your approval.",
+                        actionTarget = "AI_OPS",
+                        settings = s
+                    )
+                }
+
+                else -> {
+                    notificationManager.notifyMajorTaskCompleted(
+                        accountId = _selectedAccountId.value,
+                        agentName = persona,
+                        taskTitle = "Autonomous Pipeline Check",
+                        summary = "Major task completion channel verified across Android system tray & local Notification Center.",
+                        actionTarget = "OMA",
+                        settings = s
+                    )
+                }
+            }
             showMessage(
-                if (notificationManager.hasSystemNotificationPermission()) "Posted test alert to Android & Notification Center"
-                else "Added alert to Notification Center (grant Android permission for system banners)"
+                if (receipt.postedToSystemTray) "Posted device alert on ${receipt.channelId}"
+                else "Logged in Notification Center (grant Android notification permission for device banners)"
             )
         }
     }
@@ -2419,7 +2732,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 showMessage("Platform saved · ${report.verifiedFileCount} file(s) & settings sealed")
             } catch (t: Throwable) {
-                showMessage("Platform save failed: ${t.message ?: "storage error"}")
+                val errMsg = t.message ?: "storage error"
+                notificationManager.notifyCriticalError(
+                    accountId = _selectedAccountId.value,
+                    agentName = "Platform Save Engine",
+                    errorTitle = "Platform save failed",
+                    errorDetails = errMsg,
+                    actionTarget = "OMA",
+                    settings = settings.value
+                )
+                showMessage("Platform save failed: $errMsg")
             } finally {
                 _isPlatformSaving.value = false
             }
@@ -2461,11 +2783,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 rebuildPreviewBundle(repository.getFilesOnce(activeProjectId))
             }
         }
+        val latestEffectiveSettings = persistedSettings.value.let { base ->
+            val draft = _liveDesignDraft.value
+            if (draft != null) base.copy(design = draft) else base
+        }
         prefsRepo.saveFullPlatformSettingsCheckpoint(
-            settings = settings.value,
+            settings = latestEffectiveSettings,
             savedAtMs = report.savedAtMs,
             saveSummary = report.summary
         )
+        _liveDesignDraft.value = null
         _lastPlatformSaveReport.value = report
         _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
         _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()

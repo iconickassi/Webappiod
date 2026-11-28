@@ -334,8 +334,14 @@ interface WorkspaceTaskDao {
     @Query("SELECT * FROM workspace_tasks WHERE projectId = :projectId ORDER BY CASE status WHEN 'IN_PROGRESS' THEN 0 WHEN 'AI_REVIEW' THEN 1 WHEN 'BACKLOG' THEN 2 ELSE 3 END, updatedAt DESC")
     fun observeTasksForProject(projectId: Long): Flow<List<WorkspaceTaskEntity>>
 
+    @Query("SELECT * FROM workspace_tasks WHERE accountId = :accountId ORDER BY updatedAt DESC")
+    fun observeTasksForAccount(accountId: Long): Flow<List<WorkspaceTaskEntity>>
+
     @Query("SELECT * FROM workspace_tasks WHERE projectId = :projectId ORDER BY updatedAt DESC")
     suspend fun getTasksForProjectOnce(projectId: Long): List<WorkspaceTaskEntity>
+
+    @Query("SELECT * FROM workspace_tasks WHERE id = :taskId LIMIT 1")
+    suspend fun getTaskById(taskId: Long): WorkspaceTaskEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTask(task: WorkspaceTaskEntity): Long

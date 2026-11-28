@@ -1211,8 +1211,14 @@ class SovereignIdeRepository(
     fun observeTasksForProject(projectId: Long): Flow<List<WorkspaceTaskEntity>> =
         taskDao.observeTasksForProject(projectId)
 
+    fun observeTasksForAccount(accountId: Long): Flow<List<WorkspaceTaskEntity>> =
+        taskDao.observeTasksForAccount(accountId)
+
     suspend fun getTasksForProjectOnce(projectId: Long): List<WorkspaceTaskEntity> =
         taskDao.getTasksForProjectOnce(projectId)
+
+    suspend fun getTaskById(taskId: Long): WorkspaceTaskEntity? =
+        taskDao.getTaskById(taskId)
 
     suspend fun upsertTask(task: WorkspaceTaskEntity): Long {
         val id = taskDao.upsertTask(task.copy(updatedAt = System.currentTimeMillis()))

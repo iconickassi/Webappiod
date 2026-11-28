@@ -393,22 +393,26 @@ class OperationsManagerEngine(
             }
         }
 
-        // 10. DESIGN SYSTEM / THEME SWITCHING VIA NATURAL LANGUAGE
-        val matchedPreset = DesignCustomization.presets.firstOrNull { (presetName, _) ->
-            lower.contains(presetName.lowercase(Locale.US)) ||
-                (lower.contains("light theme") && presetName == "Nordic Minimal") ||
-                (lower.contains("daylight") && presetName == "Nordic Minimal") ||
-                (lower.contains("dark minimal") && presetName == "Obsidian Minimal") ||
-                (lower.contains("monochrome") && presetName == "Monochrome Graphite")
-        }
-        if (matchedPreset != null && (lower.contains("theme") || lower.contains("design") || lower.contains("style") || lower.contains("switch") || lower.contains("minimal") || lower.contains("nordic") || lower.contains("sandstone") || lower.contains("obsidian"))) {
-            val (presetName, design) = matchedPreset
-            thinking.appendLine("Intent -> Apply design theme preset '$presetName'")
-            if (isAdvisoryOnly) {
-                actions.add(OmaActionReceipt("THEME_APPLY", presetName, "ADVISORY", "Would switch platform theme to '$presetName'."))
-            } else {
-                bridge?.onApplyThemePreset(presetName, design)
-                actions.add(OmaActionReceipt("THEME_APPLY", presetName, "EXECUTED", "Applied clean '$presetName' palette & typography system-wide."))
+        // 10. DESIGN SYSTEM / CUSTOM PRESET SWITCHING VIA NATURAL LANGUAGE
+        val wantsThemeSwitch = lower.contains("theme") || lower.contains("preset") || lower.contains("palette") ||
+            (lower.contains("switch") && lower.contains("vibe"))
+        if (wantsThemeSwitch) {
+            val matchedCustomSlot = settings.customColorPresets.firstOrNull { slot ->
+                val d = slot.design ?: return@firstOrNull false
+                val slotNum = slot.slotIndex + 1
+                (slot.name.isNotBlank() && lower.contains(slot.name.lowercase(Locale.US))) ||
+                    lower.contains("preset $slotNum") ||
+                    lower.contains("slot $slotNum")
+            }
+            if (matchedCustomSlot?.design != null) {
+                val presetName = matchedCustomSlot.displayTitle
+                thinking.appendLine("Intent -> Apply user custom color preset '$presetName'")
+                if (isAdvisoryOnly) {
+                    actions.add(OmaActionReceipt("THEME_APPLY", presetName, "ADVISORY", "Would apply custom color preset '$presetName'."))
+                } else {
+                    bridge?.onApplyThemePreset(presetName, matchedCustomSlot.design)
+                    actions.add(OmaActionReceipt("THEME_APPLY", presetName, "EXECUTED", "Applied your custom preset '$presetName' & typography system-wide."))
+                }
             }
         }
 
@@ -605,15 +609,63 @@ class OperationsManagerEngine(
         )
 
         val primaryAction = actions.first()
-        notificationManager?.emit(
-            accountId = accountId,
-            category = if (primaryAction.type in setOf("AIR_GAP_POLICY", "SYSTEM_AUDIT", "TOKEN_RESEAL")) "SECURITY" else "OMA_ACTION",
-            severity = if (actions.any { it.status == "BLOCKED" }) "WARNING" else "SUCCESS",
-            title = "$persona · ${primaryAction.type.replace('_', ' ')}",
-            message = primaryAction.detail,
-            actionTarget = navigateTo ?: "OMA",
-            settings = settings
+        val hasBlockedOrFailed = actions.any { it.status == "BLOCKED" || it.status == "FAILED" }
+        val hasAdvisoryPending = isAdvisoryOnly && actions.any { it.status == "ADVISORY" }
+        val isMajorCompletion = actions.size >= 2 || primaryAction.type in setOf(
+            "PROJECT_CREATE",
+            "OPERATOR_DELEGATE",
+            "SNAPSHOT",
+            "BACKUP_EXPORT",
+            "PLATFORM_SAVE",
+            "TEMPLATE_CAPTURE"
         )
+        when {
+            hasBlockedOrFailed -> {
+                val blockedAction = actions.first { it.status == "BLOCKED" || it.status == "FAILED" }
+                notificationManager?.notifyCriticalError(
+                    accountId = accountId,
+                    agentName = persona,
+                    errorTitle = blockedAction.type.replace('_', ' '),
+                    errorDetails = blockedAction.detail,
+                    actionTarget = navigateTo ?: "OMA",
+                    settings = settings
+                )
+            }
+
+            hasAdvisoryPending -> {
+                notificationManager?.notifyManualInputRequired(
+                    accountId = accountId,
+                    agentName = persona,
+                    promptTitle = "${actions.size} planned action(s) ready",
+                    reason = "Advisory Mode paused execution. Review plan & confirm in $persona Command: ${primaryAction.detail}",
+                    actionTarget = "OMA",
+                    settings = settings
+                )
+            }
+
+            isMajorCompletion -> {
+                notificationManager?.notifyMajorTaskCompleted(
+                    accountId = accountId,
+                    agentName = persona,
+                    taskTitle = primaryAction.type.replace('_', ' '),
+                    summary = "${actions.count { it.status == "EXECUTED" }} operation(s) completed · ${primaryAction.detail}",
+                    actionTarget = navigateTo ?: "OMA",
+                    settings = settings
+                )
+            }
+
+            else -> {
+                notificationManager?.emit(
+                    accountId = accountId,
+                    category = if (primaryAction.type in setOf("AIR_GAP_POLICY", "SYSTEM_AUDIT", "TOKEN_RESEAL")) "SECURITY" else "OMA_ACTION",
+                    severity = "SUCCESS",
+                    title = "$persona · ${primaryAction.type.replace('_', ' ')}",
+                    message = primaryAction.detail,
+                    actionTarget = navigateTo ?: "OMA",
+                    settings = settings
+                )
+            }
+        }
 
         return OmaExecutionResult(
             summary = summary,

@@ -72,11 +72,16 @@ import com.example.ui.screens.OperatorScreen
 import com.example.ui.screens.VaultLockScreen
 import com.example.ui.screens.WebBridgeScreen
 import com.example.ui.screens.WorkspaceScreen
+import com.example.engine.telemetry.SovereignNotificationManager
 import com.example.ui.theme.AegisIdeTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationRoute = MutableStateFlow<Pair<String, Long>?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractNotificationRoute(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -84,10 +89,30 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: IdeViewModel = viewModel()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val notifRoute by pendingNotificationRoute.collectAsStateWithLifecycle()
+            LaunchedEffect(notifRoute) {
+                notifRoute?.let { (target, alertId) ->
+                    viewModel.handleSystemNotificationRoute(target, alertId)
+                    pendingNotificationRoute.value = null
+                }
+            }
             AegisIdeTheme(design = settings.design) {
                 AegisIdeApp(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractNotificationRoute(intent)
+    }
+
+    private fun extractNotificationRoute(intent: Intent?) {
+        val target = intent?.getStringExtra(SovereignNotificationManager.EXTRA_NAV_TARGET) ?: return
+        val alertId = intent.getLongExtra(SovereignNotificationManager.EXTRA_ALERT_ID, 0L)
+        pendingNotificationRoute.value = target to alertId
+        intent.removeExtra(SovereignNotificationManager.EXTRA_NAV_TARGET)
     }
 }
 
@@ -108,10 +133,14 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val ledgerStorageMetrics by viewModel.ledgerStorageMetrics.collectAsStateWithLifecycle()
     val boilerplateTemplates by viewModel.boilerplateTemplates.collectAsStateWithLifecycle()
     val projectTasks by viewModel.projectTasks.collectAsStateWithLifecycle()
+    val accountTasks by viewModel.accountTasks.collectAsStateWithLifecycle()
+    val accountOpsRuns by viewModel.accountOpsRuns.collectAsStateWithLifecycle()
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
     val vaultAuthError by viewModel.vaultAuthError.collectAsStateWithLifecycle()
     val vaultLockoutUntilMs by viewModel.vaultLockoutUntilMs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val savedDesign by viewModel.savedDesign.collectAsStateWithLifecycle()
+    val hasUnsavedDesignChanges by viewModel.hasUnsavedDesignChanges.collectAsStateWithLifecycle()
     val webState by viewModel.webServerState.collectAsStateWithLifecycle()
     val editorBuffer by viewModel.editorBuffer.collectAsStateWithLifecycle()
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
@@ -353,6 +382,8 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             projects = projects,
                             activeProject = activeProject,
                             projectTasks = projectTasks,
+                            accountTasks = accountTasks,
+                            accountOpsRuns = accountOpsRuns,
                             workforce = workforce,
                             gitAccounts = githubAccounts,
                             platforms = connectedPlatforms,
@@ -369,7 +400,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             unreadNotificationCount = unreadNotificationCount,
                             isOmaBusy = isOmaBusy,
                             isPlatformSaving = isPlatformSaving,
-                            hasUnsavedChanges = editorBuffer.isDirty,
+                            hasUnsavedChanges = editorBuffer.isDirty || hasUnsavedDesignChanges,
                             hasNotificationPermission = hasNotificationPermission,
                             onSendCommand = viewModel::sendOmaCommand,
                             onClearChat = viewModel::clearOmaChat,
@@ -387,11 +418,14 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                                 }
                             },
                             onSendTestNotification = viewModel::sendTestNotification,
+                            onSendTestAlert = viewModel::sendTestAlertByType,
                             onMarkNotificationRead = viewModel::markNotificationRead,
                             onMarkAllNotificationsRead = viewModel::markAllNotificationsRead,
                             onDeleteNotification = viewModel::deleteNotification,
                             onClearAllNotifications = viewModel::clearAllNotifications,
-                            onUpdateDesign = viewModel::updateDesignCustomization,
+                            onSaveCustomPreset = viewModel::saveCustomColorPreset,
+                            onApplyCustomPreset = viewModel::applyCustomColorPreset,
+                            onClearCustomPreset = viewModel::clearCustomColorPreset,
                             onNavigateToTarget = { target ->
                                 currentDestination = when (target.uppercase()) {
                                     "OPERATOR" -> IdeDestination.OPERATOR
@@ -610,7 +644,13 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                                 viewModel.createProjectFromBoilerplateTemplate(name, desc, tmplId)
                                 currentDestination = IdeDestination.OPERATOR
                             },
-                            onUpdateDesign = viewModel::updateDesignCustomization,
+                            savedDesign = savedDesign,
+                            onPreviewDesign = viewModel::previewDesignCustomization,
+                            onSaveDesign = viewModel::saveDesignCustomization,
+                            onDiscardDesign = viewModel::discardDesignDraft,
+                            onSaveCustomPreset = viewModel::saveCustomColorPreset,
+                            onApplyCustomPreset = viewModel::applyCustomColorPreset,
+                            onClearCustomPreset = viewModel::clearCustomColorPreset,
                             onSetAirGap = viewModel::setAirGapEnforced,
                             onSetAllowLanLlm = viewModel::setAllowLanLlm,
                             onSaveLlmConfig = viewModel::saveLlmConfig,
