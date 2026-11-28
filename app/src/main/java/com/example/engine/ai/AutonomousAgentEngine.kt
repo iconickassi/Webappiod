@@ -1,5 +1,6 @@
 package com.example.engine.ai
 
+import com.example.data.local.AgentCommandLogEntity
 import com.example.data.local.AiTraceEventEntity
 import com.example.data.local.OperatorChatMessageEntity
 import com.example.data.local.WorkforceAgentEntity
@@ -72,7 +73,16 @@ class AutonomousAgentEngine(
         workforce: List<WorkforceAgentEntity>,
         settings: SovereignSettings
     ): ParsedOperatorMessage {
+        val startedAt = System.currentTimeMillis()
         val trimmedPrompt = prompt.trim()
+        repository.recordAgentStatusTransition(
+            accountId = accountId,
+            agentName = "Aegis Primary Operator",
+            agentRole = "PRIMARY_OPERATOR",
+            newStatus = "THINKING",
+            activeTask = trimmedPrompt.take(80),
+            detail = "Analyzing project#$projectId and active workforce roster"
+        )
 
         // 1. Persist user message in the project's Operator thread
         repository.insertOperatorMessage(
@@ -188,8 +198,8 @@ class AutonomousAgentEngine(
         val useLocalHttpLlm = !effectiveSettings.airGapEnforced &&
             effectiveSettings.llmProvider != LlmProviderType.ON_DEVICE_AUTONOMOUS
 
-        if (useLocalHttpLlm) {
-            val llmResult = runWithLocalHttpLlm(
+        val result = if (useLocalHttpLlm) {
+            runWithLocalHttpLlm(
                 accountId = accountId,
                 projectId = projectId,
                 prompt = trimmedPrompt,
@@ -200,21 +210,66 @@ class AutonomousAgentEngine(
                 settings = effectiveSettings,
                 resolvedModel = resolvedModel,
                 prefixSteps = bridgeSteps
+            ) ?: runOfflineSampleOperator(
+                accountId = accountId,
+                projectId = projectId,
+                prompt = trimmedPrompt,
+                attachments = attachments,
+                activeFilePath = activeFilePath,
+                files = files,
+                workforce = activeAgents,
+                settings = effectiveSettings,
+                prefixSteps = bridgeSteps
             )
-            if (llmResult != null) return llmResult
+        } else {
+            runOfflineSampleOperator(
+                accountId = accountId,
+                projectId = projectId,
+                prompt = trimmedPrompt,
+                attachments = attachments,
+                activeFilePath = activeFilePath,
+                files = files,
+                workforce = activeAgents,
+                settings = effectiveSettings,
+                prefixSteps = bridgeSteps
+            )
         }
 
-        return runOfflineSampleOperator(
-            accountId = accountId,
-            projectId = projectId,
-            prompt = trimmedPrompt,
-            attachments = attachments,
-            activeFilePath = activeFilePath,
-            files = files,
-            workforce = activeAgents,
-            settings = effectiveSettings,
-            prefixSteps = bridgeSteps
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        val patchList = result.patches.joinToString(", ") { "${it.action}:${it.relativePath}" }
+        repository.recordAgentCommandLog(
+            AgentCommandLogEntity(
+                accountId = accountId,
+                projectId = projectId,
+                agentName = "Aegis Primary Operator",
+                actionType = if (result.patches.isNotEmpty()) "OPERATOR_FILE_PATCH" else "OPERATOR_COMMAND",
+                commandInput = trimmedPrompt.take(240),
+                target = activeProject?.name ?: "Project#$projectId",
+                status = "SUCCESS",
+                detailSummary = if (result.patches.isNotEmpty()) {
+                    "Synthesized ${result.patches.size} file patch(es): $patchList"
+                } else {
+                    result.entity.text.take(240)
+                },
+                auditPayload = buildString {
+                    appendLine("Provider: ${result.entity.providerLabel}")
+                    if (result.delegationSteps.isNotEmpty()) {
+                        appendLine("Steps: ${result.delegationSteps.joinToString(" -> ")}")
+                    }
+                    if (patchList.isNotBlank()) appendLine("Patches: $patchList")
+                }.trim(),
+                durationMs = elapsed
+            )
         )
+        repository.recordAgentStatusTransition(
+            accountId = accountId,
+            agentName = "Aegis Primary Operator",
+            agentRole = "PRIMARY_OPERATOR",
+            newStatus = "COMPLETED",
+            activeTask = trimmedPrompt.take(80),
+            detail = "Completed in ${elapsed}ms (${result.patches.size} file patch(es))"
+        )
+        return result
     }
 
     private suspend fun runWithLocalHttpLlm(

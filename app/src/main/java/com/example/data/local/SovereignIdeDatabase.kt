@@ -24,9 +24,14 @@ import androidx.room.RoomDatabase
         BackupExportRecordEntity::class,
         CryptoAuditLedgerEntity::class,
         WorkspaceTaskEntity::class,
-        ProjectBoilerplateTemplateEntity::class
+        ProjectBoilerplateTemplateEntity::class,
+        OmaMemoryEntity::class,
+        OmaChatMessageEntity::class,
+        OmaNotificationEntity::class,
+        AgentCommandLogEntity::class,
+        AgentStatusLogEntity::class
     ],
-    version = 7,
+    version = 9,
     exportSchema = false
 )
 abstract class SovereignIdeDatabase : RoomDatabase() {
@@ -48,6 +53,11 @@ abstract class SovereignIdeDatabase : RoomDatabase() {
     abstract fun cryptoAuditLedgerDao(): CryptoAuditLedgerDao
     abstract fun workspaceTaskDao(): WorkspaceTaskDao
     abstract fun boilerplateTemplateDao(): ProjectBoilerplateTemplateDao
+    abstract fun omaMemoryDao(): OmaMemoryDao
+    abstract fun omaChatDao(): OmaChatDao
+    abstract fun omaNotificationDao(): OmaNotificationDao
+    abstract fun agentCommandLogDao(): AgentCommandLogDao
+    abstract fun agentStatusLogDao(): AgentStatusLogDao
 
     companion object {
         @Volatile

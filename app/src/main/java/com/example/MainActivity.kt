@@ -1,11 +1,13 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -26,14 +28,14 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.PrecisionManufacturing
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.PrecisionManufacturing
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -65,6 +67,7 @@ import com.example.ui.IdeDestination
 import com.example.ui.IdeViewModel
 import com.example.ui.screens.AiOpsScreen
 import com.example.ui.screens.EnterpriseStudioScreen
+import com.example.ui.screens.OmaDashboardScreen
 import com.example.ui.screens.OperatorScreen
 import com.example.ui.screens.VaultLockScreen
 import com.example.ui.screens.WebBridgeScreen
@@ -143,11 +146,28 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val latestBackupShareUri by viewModel.latestBackupShareUri.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val omaMemories by viewModel.omaMemories.collectAsStateWithLifecycle()
+    val omaMessages by viewModel.omaMessages.collectAsStateWithLifecycle()
+    val agentCommandLogs by viewModel.agentCommandLogs.collectAsStateWithLifecycle()
+    val agentStatusLogs by viewModel.agentStatusLogs.collectAsStateWithLifecycle()
+    val isPlatformSaving by viewModel.isPlatformSaving.collectAsStateWithLifecycle()
+    val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
+    val isOmaBusy by viewModel.isOmaBusy.collectAsStateWithLifecycle()
+    val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
+    val omaPendingNavigation by viewModel.omaPendingNavigation.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var currentDestination by rememberSaveable { mutableStateOf(IdeDestination.OPERATOR) }
+    var currentDestination by rememberSaveable { mutableStateOf(IdeDestination.OMA) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(omaPendingNavigation) {
+        omaPendingNavigation?.let { target ->
+            currentDestination = target
+            viewModel.consumeOmaPendingNavigation()
+        }
+    }
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -156,11 +176,14 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
         }
     }
 
-    // Auto-lock Sovereign Vault when app moves to background
+    // Auto-save dirty workspace/settings & auto-lock Sovereign Vault when app moves to background
     DisposableEffect(lifecycleOwner, settings.vaultLockEnabled, settings.vaultAutoLockOnBackground) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && settings.vaultLockEnabled && settings.vaultAutoLockOnBackground) {
-                viewModel.lockVaultNow()
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.autoSaveOnBackground()
+                if (settings.vaultLockEnabled && settings.vaultAutoLockOnBackground) {
+                    viewModel.lockVaultNow()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -202,8 +225,19 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
         return
     }
 
-    BackHandler(enabled = currentDestination != IdeDestination.OPERATOR) {
-        currentDestination = IdeDestination.OPERATOR
+    BackHandler(enabled = currentDestination != IdeDestination.OMA) {
+        currentDestination = IdeDestination.OMA
+    }
+
+    // Android 13+ POST_NOTIFICATIONS runtime permission launcher (graceful fallback if denied)
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshNotificationPermissionState()
+        viewModel.showMessage(
+            if (granted) "Android system notifications enabled for OMa & security alerts"
+            else "System banners declined — in-app Notification Center remains active"
+        )
     }
 
     // Zero-permission multi-file upload launcher for Operator Chat
@@ -258,10 +292,10 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val activeProjectName = activeProject?.name ?: "Workspace"
 
     val navItems = listOf(
+        Triple(IdeDestination.OMA, Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
         Triple(IdeDestination.OPERATOR, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
         Triple(IdeDestination.WORKSPACE, Icons.Filled.Code, Icons.Outlined.Code),
         Triple(IdeDestination.AI_OPS, Icons.Filled.PrecisionManufacturing, Icons.Outlined.PrecisionManufacturing),
-        Triple(IdeDestination.WEB_BRIDGE, Icons.Filled.Public, Icons.Outlined.Public),
         Triple(IdeDestination.ENTERPRISE, Icons.Filled.Hub, Icons.Outlined.Hub)
     )
 
@@ -314,6 +348,62 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     when (currentDestination) {
+                        IdeDestination.OMA -> OmaDashboardScreen(
+                            activeAccount = activeAccount,
+                            projects = projects,
+                            activeProject = activeProject,
+                            projectTasks = projectTasks,
+                            workforce = workforce,
+                            gitAccounts = githubAccounts,
+                            platforms = connectedPlatforms,
+                            detectedGgufModels = detectedGgufModels,
+                            activeBridgeModel = activeBridgeModel,
+                            ledgerVerification = ledgerVerification,
+                            webState = webState,
+                            settings = settings,
+                            omaMemories = omaMemories,
+                            omaMessages = omaMessages,
+                            agentCommandLogs = agentCommandLogs,
+                            agentStatusLogs = agentStatusLogs,
+                            notifications = notifications,
+                            unreadNotificationCount = unreadNotificationCount,
+                            isOmaBusy = isOmaBusy,
+                            isPlatformSaving = isPlatformSaving,
+                            hasUnsavedChanges = editorBuffer.isDirty,
+                            hasNotificationPermission = hasNotificationPermission,
+                            onSendCommand = viewModel::sendOmaCommand,
+                            onClearChat = viewModel::clearOmaChat,
+                            onSavePlatformWide = { viewModel.savePlatformWide("OMA_DASHBOARD_SAVE") },
+                            onClearCommandLogs = viewModel::clearAgentCommandLogs,
+                            onClearStatusLogs = viewModel::clearAgentStatusLogs,
+                            onSaveMemory = viewModel::saveOmaMemory,
+                            onToggleMemoryPinned = viewModel::toggleOmaMemoryPinned,
+                            onDeleteMemory = viewModel::deleteOmaMemory,
+                            onUpdateOmaSettings = viewModel::updateOmaSettings,
+                            onUpdateNotificationSettings = viewModel::updateNotificationSettings,
+                            onRequestNotificationPermission = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            onSendTestNotification = viewModel::sendTestNotification,
+                            onMarkNotificationRead = viewModel::markNotificationRead,
+                            onMarkAllNotificationsRead = viewModel::markAllNotificationsRead,
+                            onDeleteNotification = viewModel::deleteNotification,
+                            onClearAllNotifications = viewModel::clearAllNotifications,
+                            onUpdateDesign = viewModel::updateDesignCustomization,
+                            onNavigateToTarget = { target ->
+                                currentDestination = when (target.uppercase()) {
+                                    "OPERATOR" -> IdeDestination.OPERATOR
+                                    "WORKSPACE" -> IdeDestination.WORKSPACE
+                                    "AI_OPS" -> IdeDestination.AI_OPS
+                                    "WEB_BRIDGE" -> IdeDestination.WEB_BRIDGE
+                                    "ENTERPRISE" -> IdeDestination.ENTERPRISE
+                                    else -> IdeDestination.OMA
+                                }
+                            }
+                        )
+
                         IdeDestination.OPERATOR -> OperatorScreen(
                             accounts = accounts,
                             activeAccount = activeAccount,

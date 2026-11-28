@@ -98,13 +98,30 @@ data class SovereignSettings(
     val vaultDeviceCredentialEnabled: Boolean = true,
     // Zero-Touch First-Launch Auto-Setup State
     val firstLaunchAutoSetupComplete: Boolean = false,
-    val autoSetupCompletedAtMs: Long = 0L
+    val autoSetupCompletedAtMs: Long = 0L,
+    // OMa — Agentic Operations Manager & Notification System
+    val omaEnabled: Boolean = true,
+    val omaPersonaName: String = "OMa",
+    val omaAutonomyMode: String = "FULL_AUTONOMOUS", // FULL_AUTONOMOUS, SUPERVISED, ADVISORY
+    val omaSystemDirective: String = DEFAULT_OMA_DIRECTIVE,
+    val omaAutoMemoryExtraction: Boolean = true,
+    val notificationsEnabled: Boolean = true,
+    val notifyOnOmaActions: Boolean = true,
+    val notifyOnSecurityAlerts: Boolean = true,
+    val notifyOnBackups: Boolean = true,
+    // Platform-Wide Save Checkpoint Telemetry
+    val lastPlatformSaveAtMs: Long = 0L,
+    val lastPlatformSaveSummary: String = ""
 ) {
     companion object {
         const val DEFAULT_MASTER_SYSTEM_PROMPT =
             "You are the sovereign Primary Operator inside Aegis Enterprise IDE. " +
                 "Write complete, production-ready, zero-trust code in any requested language with zero third-party telemetry or hardcoded secrets. " +
                 "Always emit full behind-the-scenes reasoning inside <think>...</think> blocks before final file patches."
+
+        const val DEFAULT_OMA_DIRECTIVE =
+            "You are OMa, the autonomous Operations Manager overseeing all workspaces, specialist agents, encrypted Git accounts, templates, backups, and zero-trust security gates for this single sovereign user. " +
+                "Translate plain-English instructions into verified internal operations, maintain persistent memory across sessions, and report concise executive receipts."
     }
 }
 
@@ -172,6 +189,18 @@ class SovereignPreferencesRepository(private val context: Context) {
         // Zero-Touch First-Launch Auto-Setup
         val AUTO_SETUP_COMPLETE = booleanPreferencesKey("auto_setup_complete")
         val AUTO_SETUP_AT_MS = longPreferencesKey("auto_setup_at_ms")
+        // OMa Operations Manager & Notifications
+        val OMA_ENABLED = booleanPreferencesKey("oma_enabled")
+        val OMA_PERSONA_NAME = stringPreferencesKey("oma_persona_name")
+        val OMA_AUTONOMY_MODE = stringPreferencesKey("oma_autonomy_mode")
+        val OMA_SYSTEM_DIRECTIVE = stringPreferencesKey("oma_system_directive")
+        val OMA_AUTO_MEMORY = booleanPreferencesKey("oma_auto_memory")
+        val NOTIF_ENABLED = booleanPreferencesKey("notif_enabled")
+        val NOTIF_OMA_ACTIONS = booleanPreferencesKey("notif_oma_actions")
+        val NOTIF_SECURITY = booleanPreferencesKey("notif_security")
+        val NOTIF_BACKUPS = booleanPreferencesKey("notif_backups")
+        val LAST_PLATFORM_SAVE_MS = longPreferencesKey("last_platform_save_ms")
+        val LAST_PLATFORM_SAVE_SUMMARY = stringPreferencesKey("last_platform_save_summary")
     }
 
     val settingsFlow: Flow<SovereignSettings> = context.sovereignDataStore.data.map { prefs ->
@@ -180,9 +209,9 @@ class SovereignPreferencesRepository(private val context: Context) {
             ?: LlmProviderType.ON_DEVICE_AUTONOMOUS
 
         val fontOption = PlatformFontOption.entries.find { it.name == prefs[Keys.DESIGN_FONT] }
-            ?: PlatformFontOption.SPACE_GROTESK
+            ?: PlatformFontOption.PLUS_JAKARTA
         val cornerStyle = CornerStyleOption.entries.find { it.name == prefs[Keys.DESIGN_CORNERS] }
-            ?: CornerStyleOption.BALANCED
+            ?: CornerStyleOption.ROUNDED
         val effort = ReasoningEffortLevel.entries.find { it.name == prefs[Keys.REASONING_EFFORT] }
             ?: ReasoningEffortLevel.MAX_DEEP_TRACE
 
@@ -207,8 +236,8 @@ class SovereignPreferencesRepository(private val context: Context) {
             design = DesignCustomization(
                 primaryHex = prefs[Keys.DESIGN_PRIMARY] ?: "#10E89A",
                 secondaryHex = prefs[Keys.DESIGN_SECONDARY] ?: "#38BDF8",
-                canvasHex = prefs[Keys.DESIGN_CANVAS] ?: "#07090D",
-                surfaceHex = prefs[Keys.DESIGN_SURFACE] ?: "#121924",
+                canvasHex = prefs[Keys.DESIGN_CANVAS] ?: "#0A0D12",
+                surfaceHex = prefs[Keys.DESIGN_SURFACE] ?: "#121720",
                 accentHex = prefs[Keys.DESIGN_ACCENT] ?: "#F59E0B",
                 fontOption = fontOption,
                 cornerStyle = cornerStyle
@@ -245,7 +274,19 @@ class SovereignPreferencesRepository(private val context: Context) {
             vaultAutoLockOnBackground = prefs[Keys.VAULT_AUTO_LOCK_BG] ?: true,
             vaultDeviceCredentialEnabled = prefs[Keys.VAULT_DEVICE_CRED] ?: true,
             firstLaunchAutoSetupComplete = prefs[Keys.AUTO_SETUP_COMPLETE] ?: false,
-            autoSetupCompletedAtMs = prefs[Keys.AUTO_SETUP_AT_MS] ?: 0L
+            autoSetupCompletedAtMs = prefs[Keys.AUTO_SETUP_AT_MS] ?: 0L,
+            omaEnabled = prefs[Keys.OMA_ENABLED] ?: true,
+            omaPersonaName = prefs[Keys.OMA_PERSONA_NAME]?.ifBlank { "OMa" } ?: "OMa",
+            omaAutonomyMode = prefs[Keys.OMA_AUTONOMY_MODE]?.ifBlank { "FULL_AUTONOMOUS" } ?: "FULL_AUTONOMOUS",
+            omaSystemDirective = prefs[Keys.OMA_SYSTEM_DIRECTIVE]?.ifBlank { SovereignSettings.DEFAULT_OMA_DIRECTIVE }
+                ?: SovereignSettings.DEFAULT_OMA_DIRECTIVE,
+            omaAutoMemoryExtraction = prefs[Keys.OMA_AUTO_MEMORY] ?: true,
+            notificationsEnabled = prefs[Keys.NOTIF_ENABLED] ?: true,
+            notifyOnOmaActions = prefs[Keys.NOTIF_OMA_ACTIONS] ?: true,
+            notifyOnSecurityAlerts = prefs[Keys.NOTIF_SECURITY] ?: true,
+            notifyOnBackups = prefs[Keys.NOTIF_BACKUPS] ?: true,
+            lastPlatformSaveAtMs = prefs[Keys.LAST_PLATFORM_SAVE_MS] ?: 0L,
+            lastPlatformSaveSummary = prefs[Keys.LAST_PLATFORM_SAVE_SUMMARY] ?: ""
         )
     }
 
@@ -426,6 +467,75 @@ class SovereignPreferencesRepository(private val context: Context) {
         context.sovereignDataStore.edit {
             it[Keys.AUTO_SETUP_COMPLETE] = true
             it[Keys.AUTO_SETUP_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun updateOmaSettings(
+        enabled: Boolean,
+        personaName: String,
+        autonomyMode: String,
+        systemDirective: String,
+        autoMemoryExtraction: Boolean
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.OMA_ENABLED] = enabled
+            it[Keys.OMA_PERSONA_NAME] = personaName.trim().ifBlank { "OMa" }.take(28)
+            it[Keys.OMA_AUTONOMY_MODE] = autonomyMode.trim().ifBlank { "FULL_AUTONOMOUS" }
+            it[Keys.OMA_SYSTEM_DIRECTIVE] = systemDirective.trim().ifBlank { SovereignSettings.DEFAULT_OMA_DIRECTIVE }
+            it[Keys.OMA_AUTO_MEMORY] = autoMemoryExtraction
+        }
+    }
+
+    suspend fun updateNotificationSettings(
+        notificationsEnabled: Boolean,
+        notifyOnOmaActions: Boolean,
+        notifyOnSecurityAlerts: Boolean,
+        notifyOnBackups: Boolean
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.NOTIF_ENABLED] = notificationsEnabled
+            it[Keys.NOTIF_OMA_ACTIONS] = notifyOnOmaActions
+            it[Keys.NOTIF_SECURITY] = notifyOnSecurityAlerts
+            it[Keys.NOTIF_BACKUPS] = notifyOnBackups
+        }
+    }
+
+    suspend fun saveFullPlatformSettingsCheckpoint(
+        settings: SovereignSettings,
+        savedAtMs: Long,
+        saveSummary: String
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.AIR_GAP] = settings.airGapEnforced
+            it[Keys.ALLOW_LAN_LLM] = settings.allowLanLlm
+            it[Keys.LLM_PROVIDER] = settings.llmProvider.name
+            it[Keys.LLM_ENDPOINT] = settings.llmEndpointUrl.trim()
+            it[Keys.LLM_MODEL] = settings.llmModelName.trim()
+            it[Keys.HOST_ALLOWLIST] = settings.hostAllowlist.trim()
+            it[Keys.WEB_PORT] = settings.webServerPort.coerceIn(1024, 65535)
+            it[Keys.WEB_BIND_LAN] = settings.webServerBindLan
+            it[Keys.FONT_SIZE] = settings.editorFontSizeSp.coerceIn(10, 22)
+            it[Keys.WORD_WRAP] = settings.wordWrap
+            it[Keys.AUTO_APPLY] = settings.autoApplyAgentPatches
+            it[Keys.ACTIVE_ACCOUNT_ID] = settings.activeAccountId
+            it[Keys.DESIGN_PRIMARY] = settings.design.primaryHex
+            it[Keys.DESIGN_SECONDARY] = settings.design.secondaryHex
+            it[Keys.DESIGN_CANVAS] = settings.design.canvasHex
+            it[Keys.DESIGN_SURFACE] = settings.design.surfaceHex
+            it[Keys.DESIGN_ACCENT] = settings.design.accentHex
+            it[Keys.DESIGN_FONT] = settings.design.fontOption.name
+            it[Keys.DESIGN_CORNERS] = settings.design.cornerStyle.name
+            it[Keys.OMA_ENABLED] = settings.omaEnabled
+            it[Keys.OMA_PERSONA_NAME] = settings.omaPersonaName.trim().ifBlank { "OMa" }
+            it[Keys.OMA_AUTONOMY_MODE] = settings.omaAutonomyMode.trim().ifBlank { "FULL_AUTONOMOUS" }
+            it[Keys.OMA_SYSTEM_DIRECTIVE] = settings.omaSystemDirective.trim().ifBlank { SovereignSettings.DEFAULT_OMA_DIRECTIVE }
+            it[Keys.OMA_AUTO_MEMORY] = settings.omaAutoMemoryExtraction
+            it[Keys.NOTIF_ENABLED] = settings.notificationsEnabled
+            it[Keys.NOTIF_OMA_ACTIONS] = settings.notifyOnOmaActions
+            it[Keys.NOTIF_SECURITY] = settings.notifyOnSecurityAlerts
+            it[Keys.NOTIF_BACKUPS] = settings.notifyOnBackups
+            it[Keys.LAST_PLATFORM_SAVE_MS] = savedAtMs
+            it[Keys.LAST_PLATFORM_SAVE_SUMMARY] = saveSummary.take(260)
         }
     }
 

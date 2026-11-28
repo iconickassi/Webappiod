@@ -7,6 +7,8 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AgentCommandLogEntity
+import com.example.data.local.AgentStatusLogEntity
 import com.example.data.local.AiOpsPolicyEntity
 import com.example.data.local.AiTraceEventEntity
 import com.example.data.local.BackupExportRecordEntity
@@ -16,6 +18,8 @@ import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.FileSandboxManager
 import com.example.data.local.GitHubAccountEntity
 import com.example.data.local.LocalRuntimeAssetEntity
+import com.example.data.local.OmaMemoryEntity
+import com.example.data.local.OmaNotificationEntity
 import com.example.data.local.SecurityAuditEntity
 import com.example.data.local.SovereignIdeDatabase
 import com.example.data.local.WorkforceAgentEntity
@@ -31,6 +35,7 @@ import com.example.data.repository.BoilerplateFileSpec
 import com.example.data.repository.LedgerStorageMetrics
 import com.example.data.repository.LedgerVerificationReport
 import com.example.data.repository.ParsedBoilerplateTemplate
+import com.example.data.repository.PlatformSaveReport
 import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.ai.AgentPatch
 import com.example.engine.ai.AutonomousAgentEngine
@@ -42,6 +47,9 @@ import com.example.engine.ai.LocalLlmModelBridge
 import com.example.engine.ai.LocalRuntimeAssetManager
 import com.example.engine.ai.ModelDiscoveryResult
 import com.example.engine.ai.ModelSwitchEvent
+import com.example.engine.ai.OmaInternalControlBridge
+import com.example.engine.ai.OperationsManagerEngine
+import com.example.engine.ai.ParsedOmaMessage
 import com.example.engine.ai.ParsedOperatorMessage
 import com.example.engine.ai.UploadedAttachment
 import com.example.engine.ide.CodeDiagnostic
@@ -62,6 +70,7 @@ import com.example.engine.integrations.ParsedOpsRun
 import com.example.engine.integrations.PlatformDispatchResult
 import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
+import com.example.engine.telemetry.SovereignNotificationManager
 import com.example.engine.telemetry.TraceBackupExportManager
 import com.example.engine.web.EmbeddedWebIdeServer
 import com.example.engine.web.WebServerState
@@ -81,11 +90,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class IdeDestination(val route: String, val label: String) {
+    OMA("oma", "OMa"),
     OPERATOR("operator", "Operator"),
     WORKSPACE("workspace", "IDE"),
-    AI_OPS("ai_ops", "AI Ops"),
+    AI_OPS("ai_ops", "Ops"),
     WEB_BRIDGE("web_bridge", "Web App"),
-    ENTERPRISE("enterprise", "Enterprise")
+    ENTERPRISE("enterprise", "Studio")
 }
 
 enum class BottomPaneTab { TERMINAL, DIAGNOSTICS, PREVIEW }
@@ -115,6 +125,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val devOpsEngine = AutonomousDevOpsEngine(repository, githubClient, platformClient)
     private val runtimeAssetManager = LocalRuntimeAssetManager(application, repository)
     private val traceBackupManager = TraceBackupExportManager(application, repository)
+    private val notificationManager = SovereignNotificationManager(application, repository)
+    private val omaEngine = OperationsManagerEngine(repository, notificationManager)
 
     val settings: StateFlow<SovereignSettings> = prefsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -354,6 +366,55 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val omaMemories: StateFlow<List<OmaMemoryEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeOmaMemories(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val omaMessages: StateFlow<List<ParsedOmaMessage>> = _selectedAccountId
+        .flatMapLatest { accId ->
+            repository.observeOmaChat(accId).map { list -> list.map(OperationsManagerEngine::parseMessage) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val notifications: StateFlow<List<OmaNotificationEntity>> = repository.observeNotifications().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val unreadNotificationCount: StateFlow<Int> = repository.observeUnreadNotificationCount().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    private val _isOmaBusy = MutableStateFlow(false)
+    val isOmaBusy: StateFlow<Boolean> = _isOmaBusy.asStateFlow()
+
+    private val _hasNotificationPermission = MutableStateFlow(notificationManager.hasSystemNotificationPermission())
+    val hasNotificationPermission: StateFlow<Boolean> = _hasNotificationPermission.asStateFlow()
+
+    private val _omaPendingNavigation = MutableStateFlow<IdeDestination?>(null)
+    val omaPendingNavigation: StateFlow<IdeDestination?> = _omaPendingNavigation.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val agentCommandLogs: StateFlow<List<AgentCommandLogEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeAgentCommandLogs(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val agentStatusLogs: StateFlow<List<AgentStatusLogEntity>> = _selectedAccountId
+        .flatMapLatest { accId -> repository.observeAgentStatusLogs(accId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isPlatformSaving = MutableStateFlow(false)
+    val isPlatformSaving: StateFlow<Boolean> = _isPlatformSaving.asStateFlow()
+
+    private val _lastPlatformSaveReport = MutableStateFlow<PlatformSaveReport?>(null)
+    val lastPlatformSaveReport: StateFlow<PlatformSaveReport?> = _lastPlatformSaveReport.asStateFlow()
+
     init {
         viewModelScope.launch {
             val defaultAccountId = repository.ensureEnterpriseSeedData()
@@ -471,13 +532,30 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     enabled = true
                 )
             )
+            repository.recordAgentStatusTransition(
+                accountId = _selectedAccountId.value,
+                agentName = name.trim(),
+                agentRole = role,
+                newStatus = "ONLINE",
+                activeTask = "Workforce Roster",
+                detail = "Specialist agent provisioned ($autonomy)"
+            )
             showMessage("Added specialist agent '$name'")
         }
     }
 
     fun toggleWorkforceAgent(agent: WorkforceAgentEntity) {
         viewModelScope.launch {
-            repository.upsertWorkforceAgent(agent.copy(enabled = !agent.enabled))
+            val nextEnabled = !agent.enabled
+            repository.upsertWorkforceAgent(agent.copy(enabled = nextEnabled))
+            repository.recordAgentStatusTransition(
+                accountId = _selectedAccountId.value,
+                agentName = agent.name,
+                agentRole = agent.role,
+                newStatus = if (nextEnabled) "ONLINE" else "PAUSED",
+                activeTask = "Roster Toggle",
+                detail = if (nextEnabled) "Agent activated for autonomous delegation" else "Agent paused by user"
+            )
         }
     }
 
@@ -492,6 +570,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         if (agent.role == "PRIMARY_OPERATOR") return
         viewModelScope.launch {
             repository.deleteWorkforceAgent(agent.id)
+            repository.recordAgentStatusTransition(
+                accountId = _selectedAccountId.value,
+                agentName = agent.name,
+                agentRole = agent.role,
+                newStatus = "OFFLINE",
+                activeTask = "Roster Removal",
+                detail = "Specialist agent removed from workforce"
+            )
             showMessage("Removed agent '${agent.name}'")
         }
     }
@@ -1690,6 +1776,15 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val outcome = traceBackupManager.exportFullTraceBundle("MANUAL_EXPORT", settings.value)
                 _latestBackupShareUri.value = outcome.shareUri
+                notificationManager.emit(
+                    accountId = _selectedAccountId.value,
+                    category = "BACKUP",
+                    severity = "SUCCESS",
+                    title = "Backup Archive Sealed",
+                    message = outcome.summary,
+                    actionTarget = "ENTERPRISE",
+                    settings = settings.value
+                )
                 showMessage(outcome.summary)
                 if (onShareReady != null && outcome.shareUri != null) {
                     onShareReady(outcome.shareUri)
@@ -2079,7 +2174,326 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             )
             _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
             _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+            notificationManager.emit(
+                accountId = cleanAccountId,
+                category = "SECURITY",
+                severity = "INFO",
+                title = "Production Slate Reset",
+                message = "Clean production environment initialized with Air-Gap active.",
+                actionTarget = "OMA",
+                settings = freshSettings
+            )
             showMessage("Factory reset complete — clean production slate auto-configured")
+        }
+    }
+
+    // --- OMa Autonomous Operations Manager & Unified Notification System ---
+    fun consumeOmaPendingNavigation() {
+        _omaPendingNavigation.value = null
+    }
+
+    fun sendOmaCommand(rawPrompt: String) {
+        val clean = rawPrompt.trim()
+        if (clean.isEmpty() || _isOmaBusy.value) return
+        viewModelScope.launch {
+            _isOmaBusy.value = true
+            try {
+                val bridge = object : OmaInternalControlBridge {
+                    override suspend fun onSelectProject(projectId: Long) {
+                        selectProject(projectId)
+                    }
+
+                    override suspend fun onUpdateAirGap(enabled: Boolean) {
+                        prefsRepo.updateAirGap(enabled)
+                        if (enabled && webServerState.value.isRunning) {
+                            webServer.stop("OMa enabled Master Air-Gap lock")
+                        }
+                    }
+
+                    override suspend fun onApplyThemePreset(presetName: String, design: DesignCustomization) {
+                        prefsRepo.updateDesignCustomization(design)
+                    }
+
+                    override suspend fun onTriggerBackupNow(): String {
+                        val outcome = traceBackupManager.exportFullTraceBundle("OMA_COMMAND_BACKUP", settings.value)
+                        _latestBackupShareUri.value = outcome.shareUri
+                        return outcome.summary
+                    }
+
+                    override suspend fun onToggleWebBridge(start: Boolean): String {
+                        val s = settings.value
+                        return if (start) {
+                            if (s.airGapEnforced) {
+                                "Blocked: Master Air-Gap is ON. Tell OMa 'disable air-gap and start web ide' to allow local serving."
+                            } else {
+                                webServer.start(s.webServerPort, s.webServerBindLan)
+                                "Embedded Web IDE listening on port ${s.webServerPort}."
+                            }
+                        } else {
+                            webServer.stop("Stopped by OMa command")
+                            "Embedded Web IDE bridge stopped."
+                        }
+                    }
+
+                    override suspend fun onDelegateCodeTaskToOperator(projectId: Long, prompt: String): String {
+                        val result = agentEngine.executeOperatorCommand(
+                            accountId = _selectedAccountId.value,
+                            projectId = projectId,
+                            prompt = prompt,
+                            attachments = emptyList(),
+                            activeFilePath = _editorBuffer.value.activeFilePath,
+                            workforce = workforce.value,
+                            settings = settings.value
+                        )
+                        rebuildPreviewBundle(repository.getFilesOnce(projectId))
+                        return if (result.patches.isNotEmpty()) {
+                            "Primary Operator built ${result.patches.size} file(s) inside active workspace."
+                        } else {
+                            "Primary Operator responded on active workspace."
+                        }
+                    }
+
+                    override suspend fun onSavePlatformWide(): String {
+                        val report = performPlatformWideSaveInternal(
+                            triggerSource = "OMA_COMMAND",
+                            sealSnapshot = true,
+                            emitNotification = false
+                        )
+                        return report.summary
+                    }
+                }
+
+                val result = omaEngine.executeCommand(
+                    accountId = _selectedAccountId.value,
+                    activeProjectId = _selectedProjectId.value,
+                    rawPrompt = clean,
+                    settings = settings.value,
+                    bridge = bridge
+                )
+                _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
+                _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+
+                when (result.navigateTo) {
+                    "OPERATOR" -> _omaPendingNavigation.value = IdeDestination.OPERATOR
+                    "WORKSPACE" -> _omaPendingNavigation.value = IdeDestination.WORKSPACE
+                    "AI_OPS" -> _omaPendingNavigation.value = IdeDestination.AI_OPS
+                    "WEB_BRIDGE" -> _omaPendingNavigation.value = IdeDestination.WEB_BRIDGE
+                    "ENTERPRISE" -> _omaPendingNavigation.value = IdeDestination.ENTERPRISE
+                }
+            } finally {
+                _isOmaBusy.value = false
+            }
+        }
+    }
+
+    fun saveOmaMemory(
+        existingId: Long = 0L,
+        category: String,
+        key: String,
+        value: String,
+        pinned: Boolean
+    ) {
+        if (key.isBlank() && value.isBlank()) return
+        viewModelScope.launch {
+            repository.saveOmaMemory(
+                accountId = _selectedAccountId.value,
+                existingId = existingId,
+                category = category,
+                key = key,
+                value = value,
+                pinned = pinned,
+                source = "MANUAL_VAULT"
+            )
+            showMessage("Saved persistent memory '${key.ifBlank { "Directive" }}'")
+        }
+    }
+
+    fun toggleOmaMemoryPinned(memoryId: Long, pinned: Boolean) {
+        viewModelScope.launch {
+            repository.toggleOmaMemoryPinned(memoryId, pinned)
+        }
+    }
+
+    fun deleteOmaMemory(memoryId: Long) {
+        viewModelScope.launch {
+            repository.deleteOmaMemory(memoryId)
+            showMessage("Removed memory entry")
+        }
+    }
+
+    fun clearOmaChat() {
+        viewModelScope.launch {
+            repository.clearOmaChat(_selectedAccountId.value)
+            showMessage("Cleared OMa conversation history")
+        }
+    }
+
+    fun updateOmaSettings(
+        enabled: Boolean,
+        personaName: String,
+        autonomyMode: String,
+        systemDirective: String,
+        autoMemoryExtraction: Boolean
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updateOmaSettings(
+                enabled = enabled,
+                personaName = personaName,
+                autonomyMode = autonomyMode,
+                systemDirective = systemDirective,
+                autoMemoryExtraction = autoMemoryExtraction
+            )
+            showMessage("Updated ${personaName.ifBlank { "OMa" }} settings ($autonomyMode)")
+        }
+    }
+
+    fun updateNotificationSettings(
+        notificationsEnabled: Boolean,
+        notifyOnOmaActions: Boolean,
+        notifyOnSecurityAlerts: Boolean,
+        notifyOnBackups: Boolean
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updateNotificationSettings(
+                notificationsEnabled = notificationsEnabled,
+                notifyOnOmaActions = notifyOnOmaActions,
+                notifyOnSecurityAlerts = notifyOnSecurityAlerts,
+                notifyOnBackups = notifyOnBackups
+            )
+            showMessage("Updated notification preferences")
+        }
+    }
+
+    fun refreshNotificationPermissionState() {
+        _hasNotificationPermission.value = notificationManager.hasSystemNotificationPermission()
+    }
+
+    fun sendTestNotification() {
+        viewModelScope.launch {
+            val s = settings.value
+            notificationManager.emit(
+                accountId = _selectedAccountId.value,
+                category = "OMA_ACTION",
+                severity = "SUCCESS",
+                title = "${s.omaPersonaName.ifBlank { "OMa" }} · System Online",
+                message = "Autonomous operations manager and sovereign notification channel verified.",
+                actionTarget = "OMA",
+                settings = s
+            )
+            showMessage(
+                if (notificationManager.hasSystemNotificationPermission()) "Posted test alert to Android & Notification Center"
+                else "Added alert to Notification Center (grant Android permission for system banners)"
+            )
+        }
+    }
+
+    fun markNotificationRead(id: Long) {
+        viewModelScope.launch { repository.markNotificationRead(id) }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch { repository.markAllNotificationsRead() }
+    }
+
+    fun deleteNotification(id: Long) {
+        viewModelScope.launch { repository.deleteNotification(id) }
+    }
+
+    fun clearAllNotifications() {
+        viewModelScope.launch {
+            repository.clearAllNotifications()
+            showMessage("Cleared notification feed")
+        }
+    }
+
+    // --- Platform-Wide Saving & Audit Log Maintenance ---
+    fun savePlatformWide(triggerSource: String = "MANUAL_SAVE", sealSnapshot: Boolean = true) {
+        if (_isPlatformSaving.value) return
+        viewModelScope.launch {
+            _isPlatformSaving.value = true
+            try {
+                val report = performPlatformWideSaveInternal(
+                    triggerSource = triggerSource,
+                    sealSnapshot = sealSnapshot,
+                    emitNotification = true
+                )
+                showMessage("Platform saved · ${report.verifiedFileCount} file(s) & settings sealed")
+            } catch (t: Throwable) {
+                showMessage("Platform save failed: ${t.message ?: "storage error"}")
+            } finally {
+                _isPlatformSaving.value = false
+            }
+        }
+    }
+
+    fun autoSaveOnBackground() {
+        if (_isPlatformSaving.value) return
+        val buf = _editorBuffer.value
+        viewModelScope.launch {
+            runCatching {
+                performPlatformWideSaveInternal(
+                    triggerSource = "AUTO_SAVE_LIFECYCLE",
+                    sealSnapshot = buf.isDirty,
+                    emitNotification = false
+                )
+            }
+        }
+    }
+
+    private suspend fun performPlatformWideSaveInternal(
+        triggerSource: String,
+        sealSnapshot: Boolean,
+        emitNotification: Boolean
+    ): PlatformSaveReport {
+        val buf = _editorBuffer.value
+        val activeProjectId = _selectedProjectId.value
+        val report = repository.executePlatformWideSave(
+            accountId = _selectedAccountId.value,
+            activeProjectId = activeProjectId,
+            dirtyFilePath = if (buf.isDirty) buf.activeFilePath else null,
+            dirtyFileContent = if (buf.isDirty) buf.content else null,
+            triggerSource = triggerSource,
+            sealSnapshot = sealSnapshot
+        )
+        if (buf.isDirty && report.flushedDirtyFile != null) {
+            _editorBuffer.update { it.copy(isDirty = false) }
+            if (activeProjectId != null) {
+                rebuildPreviewBundle(repository.getFilesOnce(activeProjectId))
+            }
+        }
+        prefsRepo.saveFullPlatformSettingsCheckpoint(
+            settings = settings.value,
+            savedAtMs = report.savedAtMs,
+            saveSummary = report.summary
+        )
+        _lastPlatformSaveReport.value = report
+        _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
+        _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+        if (emitNotification) {
+            notificationManager.emit(
+                accountId = _selectedAccountId.value,
+                category = "OMA_ACTION",
+                severity = if (report.ledgerIntact) "SUCCESS" else "WARNING",
+                title = "Platform State Saved",
+                message = report.summary,
+                actionTarget = "OMA",
+                settings = settings.value
+            )
+        }
+        return report
+    }
+
+    fun clearAgentCommandLogs() {
+        viewModelScope.launch {
+            repository.clearAgentCommandLogs(_selectedAccountId.value)
+            showMessage("Cleared agent command audit log")
+        }
+    }
+
+    fun clearAgentStatusLogs() {
+        viewModelScope.launch {
+            repository.clearAgentStatusLogs(_selectedAccountId.value)
+            showMessage("Cleared agent status transition log")
         }
     }
 

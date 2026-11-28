@@ -1,0 +1,273 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.FileSandboxManager
+import com.example.data.local.SovereignIdeDatabase
+import com.example.data.preferences.SovereignPreferencesRepository
+import com.example.data.preferences.SovereignSettings
+import com.example.data.repository.BoilerplateFileSpec
+import com.example.data.repository.SovereignIdeRepository
+import com.example.engine.ai.AutonomousAgentEngine
+import com.example.engine.ai.LocalLlmClient
+import com.example.engine.ai.OmaInternalControlBridge
+import com.example.engine.ai.OperationsManagerEngine
+import com.example.engine.telemetry.SovereignNotificationManager
+import com.example.ui.theme.CornerStyleOption
+import com.example.ui.theme.DesignCustomization
+import com.example.ui.theme.PlatformFontOption
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PlatformSaveAndAuditLogsTest {
+
+    private lateinit var context: Context
+    private lateinit var dbName: String
+    private lateinit var db: SovereignIdeDatabase
+    private lateinit var sandbox: FileSandboxManager
+    private lateinit var repository: SovereignIdeRepository
+    private lateinit var prefsRepo: SovereignPreferencesRepository
+    private lateinit var notificationManager: SovereignNotificationManager
+    private lateinit var omaEngine: OperationsManagerEngine
+    private lateinit var operatorEngine: AutonomousAgentEngine
+    private var accountId: Long = 1L
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        dbName = "test_platform_save_${System.nanoTime()}.db"
+        db = Room.databaseBuilder(context, SovereignIdeDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .build()
+        sandbox = FileSandboxManager(context)
+        repository = SovereignIdeRepository(db, sandbox)
+        prefsRepo = SovereignPreferencesRepository(context)
+        notificationManager = SovereignNotificationManager(context, repository)
+        omaEngine = OperationsManagerEngine(repository, notificationManager)
+        operatorEngine = AutonomousAgentEngine(repository, LocalLlmClient(repository))
+        accountId = runBlocking { repository.ensureEnterpriseSeedData() }
+    }
+
+    @After
+    fun tearDown() {
+        if (db.isOpen) db.close()
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun expandableCommandLogAndAgentStatusLogTrackEveryAgentActionWithTimestampsAndStatus() = runBlocking {
+        val projectId = repository.getProjectsForAccountOnce(accountId).first().id
+        val settings = SovereignSettings(omaEnabled = true, omaPersonaName = "OMa", omaAutonomyMode = "FULL_AUTONOMOUS")
+
+        // 1. Seeded bootstrap status & command logs must exist immediately
+        val initialStatusLogs = repository.getAgentStatusLogsOnce(accountId)
+        assertTrue("Expected initial ONLINE status for OMa", initialStatusLogs.any { it.agentName == "OMa" && it.currentStatus == "ONLINE" })
+        assertTrue("Expected initial ONLINE status for Primary Operator", initialStatusLogs.any { it.agentName == "Aegis Primary Operator" && it.currentStatus == "ONLINE" })
+
+        val initialCommandLogs = repository.getAgentCommandLogsOnce(accountId)
+        assertTrue("Expected SYSTEM_BOOTSTRAP entry in command log", initialCommandLogs.any { it.actionType == "SYSTEM_BOOTSTRAP" && it.status == "SUCCESS" })
+
+        // 2. Run OMa chained command (Memory + Project + Task + Audit)
+        omaEngine.executeCommand(
+            accountId = accountId,
+            activeProjectId = projectId,
+            rawPrompt = "Remember always verify audit logs, create a Python project called AuditCore and add task Harden endpoints, and audit health",
+            settings = settings,
+            bridge = null
+        )
+
+        // 3. Run OMa in Advisory mode to verify ADVISORY status logging
+        omaEngine.executeCommand(
+            accountId = accountId,
+            activeProjectId = projectId,
+            rawPrompt = "Create a Kotlin project called AdvisoryOnlyApp",
+            settings = settings.copy(omaAutonomyMode = "ADVISORY"),
+            bridge = null
+        )
+
+        // 4. Run Primary Operator directly to verify cross-agent command & status logging
+        operatorEngine.executeOperatorCommand(
+            accountId = accountId,
+            projectId = projectId,
+            prompt = "Create a dashboard status widget",
+            attachments = emptyList(),
+            activeFilePath = null,
+            workforce = repository.getWorkforceOnce(accountId),
+            settings = settings
+        )
+
+        val commandLogs = repository.getAgentCommandLogsOnce(accountId)
+        assertTrue("Expected MEMORY_SAVE SUCCESS log", commandLogs.any { it.actionType == "MEMORY_SAVE" && it.status == "SUCCESS" && it.createdAt > 0L })
+        assertTrue("Expected PROJECT_CREATE SUCCESS log", commandLogs.any { it.actionType == "PROJECT_CREATE" && it.status == "SUCCESS" && it.target == "AuditCore" })
+        assertTrue("Expected TASK_CREATE SUCCESS log", commandLogs.any { it.actionType == "TASK_CREATE" && it.status == "SUCCESS" })
+        assertTrue("Expected SYSTEM_AUDIT SUCCESS log", commandLogs.any { it.actionType == "SYSTEM_AUDIT" && it.status == "SUCCESS" })
+        assertTrue("Expected ADVISORY log from Advisory mode", commandLogs.any { it.actionType == "PROJECT_CREATE" && it.status == "ADVISORY" })
+        assertTrue("Expected Primary Operator command log entry", commandLogs.any { it.agentName == "Aegis Primary Operator" && it.status == "SUCCESS" && it.auditPayload.isNotBlank() })
+        assertTrue("Every command log must have valid timestamp and positive latency", commandLogs.all { it.createdAt > 0L && it.durationMs >= 1L })
+
+        val statusLogs = repository.getAgentStatusLogsOnce(accountId)
+        assertTrue("Expected OMa EXECUTING transition", statusLogs.any { it.agentName == "OMa" && it.currentStatus == "EXECUTING" })
+        assertTrue("Expected OMa COMPLETED transition", statusLogs.any { it.agentName == "OMa" && it.currentStatus == "COMPLETED" })
+        assertTrue("Expected Primary Operator THINKING transition", statusLogs.any { it.agentName == "Aegis Primary Operator" && it.currentStatus == "THINKING" })
+        assertTrue("Expected Primary Operator COMPLETED transition", statusLogs.any { it.agentName == "Aegis Primary Operator" && it.currentStatus == "COMPLETED" })
+    }
+
+    @Test
+    fun platformWideSaveFlushesDirtyBuffersMirrorsSandboxPersistsSettingsAndSurvivesDatabaseReopen() = runBlocking {
+        val projectId = repository.getProjectsForAccountOnce(accountId).first().id
+
+        // 1. Mutate platform state across every subsystem:
+        //    - Custom persistent memory
+        //    - Custom boilerplate template
+        //    - Custom design + OMa + notification preferences
+        //    - Unsaved dirty editor buffer content
+        repository.saveOmaMemory(
+            accountId = accountId,
+            category = "ARCHITECTURE",
+            key = "Platform Save Verification Rule",
+            value = "All dirty files and preferences must survive cold app restart.",
+            pinned = true,
+            source = "TEST"
+        )
+        repository.saveBoilerplateTemplate(
+            accountId = accountId,
+            name = "Verified Minimal Rust Stack",
+            stackLabel = "RUST_SERVICE",
+            description = "Saved across platform checkpoint test",
+            defaultCategory = "BACKEND_API",
+            defaultContainerProfile = "STRICT_SANDBOX",
+            defaultVibeMode = "PRODUCTION_ENGINEER",
+            rawFolders = listOf("src", "tests"),
+            rawFiles = listOf(BoilerplateFileSpec("src/main.rs", "fn main() { println!(\"{{PROJECT_NAME}}\"); }"))
+        )
+
+        val customDesign = DesignCustomization(
+            primaryHex = "#059669",
+            secondaryHex = "#0284C7",
+            canvasHex = "#F8FAFC",
+            surfaceHex = "#FFFFFF",
+            accentHex = "#D97706",
+            fontOption = PlatformFontOption.INTER,
+            cornerStyle = CornerStyleOption.ROUNDED
+        )
+        val customSettings = SovereignSettings(
+            activeAccountId = accountId,
+            airGapEnforced = true,
+            design = customDesign,
+            omaPersonaName = "OMa Prime",
+            omaAutonomyMode = "FULL_AUTONOMOUS",
+            omaSystemDirective = "Strict verified persistence directive.",
+            notificationsEnabled = true,
+            notifyOnOmaActions = true,
+            notifyOnSecurityAlerts = true,
+            notifyOnBackups = false
+        )
+
+        val dirtyFilePath = "src/platform_saved.kt"
+        val dirtyFileContent = "package sovereign\nfun checkpoint(): String = \"VERIFIED_PLATFORM_SAVE_OK\"\n"
+
+        // 2. Execute Platform-Wide Save (flushing dirty file, mirroring disk sandbox, sealing snapshot, verifying SHA-256 ledger)
+        val report = repository.executePlatformWideSave(
+            accountId = accountId,
+            activeProjectId = projectId,
+            dirtyFilePath = dirtyFilePath,
+            dirtyFileContent = dirtyFileContent,
+            triggerSource = "TEST_PLATFORM_SAVE",
+            sealSnapshot = true
+        )
+        prefsRepo.saveFullPlatformSettingsCheckpoint(
+            settings = customSettings,
+            savedAtMs = report.savedAtMs,
+            saveSummary = report.summary
+        )
+
+        assertEquals(dirtyFilePath, report.flushedDirtyFile)
+        assertTrue(report.verifiedFileCount >= 2)
+        assertNotNull(report.snapshotCommitHash)
+        assertTrue("SHA-256 audit ledger must remain intact after platform save", report.ledgerIntact)
+
+        // Verify disk mirror in FileSandboxManager matches flushed dirty buffer verbatim
+        val sandboxFile = sandbox.resolveConfinedFile(projectId, dirtyFilePath)
+        assertTrue("Flushed file must exist on disk in local sandbox", sandboxFile.exists())
+        assertEquals(dirtyFileContent, sandboxFile.readText())
+
+        // Verify Platform Save Engine recorded both command log and SAVING -> COMPLETED status transitions
+        val logsAfterSave = repository.getAgentCommandLogsOnce(accountId)
+        assertTrue(logsAfterSave.any { it.actionType == "PLATFORM_SAVE" && it.status == "SUCCESS" })
+        val statusAfterSave = repository.getAgentStatusLogsOnce(accountId)
+        assertTrue(statusAfterSave.any { it.agentName == "Platform Save Engine" && it.currentStatus == "SAVING" })
+        assertTrue(statusAfterSave.any { it.agentName == "Platform Save Engine" && it.currentStatus == "COMPLETED" })
+
+        // 3. Verify OMa natural-language "save all" command triggers platform-wide save cleanly
+        var bridgeSaved = false
+        val omaSaveRes = omaEngine.executeCommand(
+            accountId = accountId,
+            activeProjectId = projectId,
+            rawPrompt = "Save all platform state now",
+            settings = customSettings,
+            bridge = object : OmaInternalControlBridge {
+                override suspend fun onSelectProject(projectId: Long) {}
+                override suspend fun onUpdateAirGap(enabled: Boolean) {}
+                override suspend fun onApplyThemePreset(presetName: String, design: DesignCustomization) {}
+                override suspend fun onTriggerBackupNow(): String = "ok"
+                override suspend fun onToggleWebBridge(start: Boolean): String = "ok"
+                override suspend fun onDelegateCodeTaskToOperator(projectId: Long, prompt: String): String = "ok"
+                override suspend fun onSavePlatformWide(): String {
+                    bridgeSaved = true
+                    return repository.executePlatformWideSave(accountId, projectId, triggerSource = "OMA_COMMAND").summary
+                }
+            }
+        )
+        assertTrue("OMa 'save all' must invoke onSavePlatformWide bridge", bridgeSaved)
+        assertTrue(omaSaveRes.actions.any { it.type == "PLATFORM_SAVE" && it.status == "EXECUTED" })
+
+        // 4. Cold-Restart Durability Verification: Close Room DB completely & reopen from disk!
+        db.close()
+        val reopenedDb = Room.databaseBuilder(context, SovereignIdeDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val reopenedRepo = SovereignIdeRepository(reopenedDb, sandbox)
+
+            val restoredFile = reopenedRepo.getFileByPath(projectId, dirtyFilePath)
+            assertNotNull("Dirty file must persist after DB close & reopen", restoredFile)
+            assertEquals(dirtyFileContent, restoredFile?.content)
+
+            val restoredMemories = reopenedRepo.getOmaMemoriesOnce(accountId)
+            assertTrue(restoredMemories.any { it.memoryKey == "Platform Save Verification Rule" && it.pinned })
+
+            val restoredTemplates = reopenedRepo.getBoilerplateTemplatesOnce(accountId)
+            assertTrue(restoredTemplates.any { it.entity.name == "Verified Minimal Rust Stack" })
+
+            val restoredCmdLogs = reopenedRepo.getAgentCommandLogsOnce(accountId)
+            assertTrue(restoredCmdLogs.any { it.actionType == "PLATFORM_SAVE" && it.status == "SUCCESS" })
+
+            val restoredStatusLogs = reopenedRepo.getAgentStatusLogsOnce(accountId)
+            assertTrue(restoredStatusLogs.any { it.agentName == "Platform Save Engine" && it.currentStatus == "COMPLETED" })
+
+            val restoredLedger = reopenedRepo.verifyCryptoAuditLedgerIntegrity()
+            assertTrue("Cryptographic audit ledger must stay 100% intact across cold restart", restoredLedger.isIntact)
+
+            val restoredPrefs = prefsRepo.getSettingsOnce()
+            assertEquals("OMa Prime", restoredPrefs.omaPersonaName)
+            assertEquals("#F8FAFC", restoredPrefs.design.canvasHex)
+            assertEquals(PlatformFontOption.INTER, restoredPrefs.design.fontOption)
+            assertEquals(false, restoredPrefs.notifyOnBackups)
+            assertEquals(report.savedAtMs, restoredPrefs.lastPlatformSaveAtMs)
+        } finally {
+            reopenedDb.close()
+        }
+    }
+}

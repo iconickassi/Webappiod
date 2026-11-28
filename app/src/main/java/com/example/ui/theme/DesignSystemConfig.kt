@@ -24,11 +24,11 @@ enum class CornerStyleOption(val displayName: String, val smallDp: Int, val medi
 data class DesignCustomization(
     val primaryHex: String = "#10E89A",
     val secondaryHex: String = "#38BDF8",
-    val canvasHex: String = "#07090D",
-    val surfaceHex: String = "#121924",
+    val canvasHex: String = "#0A0D12",
+    val surfaceHex: String = "#121720",
     val accentHex: String = "#F59E0B",
-    val fontOption: PlatformFontOption = PlatformFontOption.SPACE_GROTESK,
-    val cornerStyle: CornerStyleOption = CornerStyleOption.BALANCED
+    val fontOption: PlatformFontOption = PlatformFontOption.PLUS_JAKARTA,
+    val cornerStyle: CornerStyleOption = CornerStyleOption.ROUNDED
 ) {
     val primaryColor: Color get() = parseHexColor(primaryHex, SovereignEmerald)
     val secondaryColor: Color get() = parseHexColor(secondaryHex, ElectricCyan)
@@ -38,45 +38,50 @@ data class DesignCustomization(
 
     companion object {
         val presets: List<Pair<String, DesignCustomization>> = listOf(
-            "Obsidian Emerald" to DesignCustomization(
+            "Obsidian Minimal" to DesignCustomization(
                 primaryHex = "#10E89A",
                 secondaryHex = "#38BDF8",
-                canvasHex = "#07090D",
-                surfaceHex = "#121924",
+                canvasHex = "#0A0D12",
+                surfaceHex = "#121720",
                 accentHex = "#F59E0B",
-                fontOption = PlatformFontOption.SPACE_GROTESK
+                fontOption = PlatformFontOption.PLUS_JAKARTA,
+                cornerStyle = CornerStyleOption.ROUNDED
             ),
-            "Antigravity Cobalt" to DesignCustomization(
-                primaryHex = "#6366F1",
-                secondaryHex = "#22D3EE",
-                canvasHex = "#060814",
-                surfaceHex = "#11162B",
-                accentHex = "#F472B6",
-                fontOption = PlatformFontOption.OUTFIT
-            ),
-            "v0 Carbon" to DesignCustomization(
-                primaryHex = "#FAFAFA",
-                secondaryHex = "#A1A1AA",
-                canvasHex = "#09090B",
-                surfaceHex = "#18181B",
-                accentHex = "#3B82F6",
-                fontOption = PlatformFontOption.INTER
-            ),
-            "Solar Crimson" to DesignCustomization(
-                primaryHex = "#FF4D6D",
-                secondaryHex = "#FFB703",
-                canvasHex = "#0D070A",
-                surfaceHex = "#1B1117",
-                accentHex = "#00F5D4",
-                fontOption = PlatformFontOption.PLUS_JAKARTA
-            ),
-            "Aurora Daylight" to DesignCustomization(
+            "Nordic Minimal" to DesignCustomization(
                 primaryHex = "#059669",
                 secondaryHex = "#0284C7",
-                canvasHex = "#F1F5F9",
+                canvasHex = "#F8FAFC",
                 surfaceHex = "#FFFFFF",
                 accentHex = "#D97706",
-                fontOption = PlatformFontOption.INTER
+                fontOption = PlatformFontOption.INTER,
+                cornerStyle = CornerStyleOption.ROUNDED
+            ),
+            "Sandstone Editorial" to DesignCustomization(
+                primaryHex = "#0F766E",
+                secondaryHex = "#B45309",
+                canvasHex = "#FAF8F5",
+                surfaceHex = "#FFFFFF",
+                accentHex = "#D97706",
+                fontOption = PlatformFontOption.PLUS_JAKARTA,
+                cornerStyle = CornerStyleOption.BALANCED
+            ),
+            "Midnight Indigo" to DesignCustomization(
+                primaryHex = "#818CF8",
+                secondaryHex = "#22D3EE",
+                canvasHex = "#070A14",
+                surfaceHex = "#101526",
+                accentHex = "#F472B6",
+                fontOption = PlatformFontOption.OUTFIT,
+                cornerStyle = CornerStyleOption.ROUNDED
+            ),
+            "Monochrome Graphite" to DesignCustomization(
+                primaryHex = "#F4F4F5",
+                secondaryHex = "#A1A1AA",
+                canvasHex = "#09090B",
+                surfaceHex = "#141418",
+                accentHex = "#3B82F6",
+                fontOption = PlatformFontOption.INTER,
+                cornerStyle = CornerStyleOption.BALANCED
             )
         )
 

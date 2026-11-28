@@ -477,5 +477,124 @@ data class ProjectBoilerplateTemplateEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+/**
+ * Persistent cross-session memory vault owned by OMa (Operations Manager Agent).
+ * Stores user preferences, architecture rules, integration policies, and project decisions
+ * so OMa remembers context across sessions and autonomously applies them.
+ */
+@Entity(
+    tableName = "oma_persistent_memory",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"]), Index(value = ["category"])]
+)
+data class OmaMemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val category: String = "PREFERENCE", // PREFERENCE, ARCHITECTURE, PROJECT_RULE, INTEGRATION, WORKFLOW, DECISION
+    val memoryKey: String,
+    val memoryValue: String,
+    val pinned: Boolean = false,
+    val source: String = "USER_COMMAND", // USER_COMMAND, OMA_INFERRED, MANUAL
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Dedicated executive command chat history between the single user and OMa.
+ * Captures natural-language instructions, behind-the-scenes reasoning traces, and
+ * structured JSON receipts of every autonomous internal action executed.
+ */
+@Entity(
+    tableName = "oma_chat_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = EnterpriseAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountId"]), Index(value = ["createdAt"])]
+)
+data class OmaChatMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    val senderRole: String, // USER, OMA
+    val text: String,
+    val thinkingTrace: String = "",
+    val executedActionsJson: String = "[]", // JSON array of {type, target, status, detail}
+    val providerLabel: String = "OMa Operations Manager",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Unified local notification center backing both Android system alerts and in-app alert feeds.
+ */
+@Entity(
+    tableName = "oma_notifications",
+    indices = [Index(value = ["accountId"]), Index(value = ["isRead"]), Index(value = ["createdAt"])]
+)
+data class OmaNotificationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long = 0L,
+    val category: String = "OMA_ACTION", // OMA_ACTION, SECURITY, BACKUP, OPS_PIPELINE, MODEL_SWITCH, SYSTEM
+    val severity: String = "INFO", // INFO, SUCCESS, WARNING, CRITICAL
+    val title: String,
+    val message: String,
+    val actionTarget: String = "OMA", // OMA, OPERATOR, WORKSPACE, AI_OPS, ENTERPRISE
+    val isRead: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Auditable, timestamped command execution log tracking every action taken by OMa,
+ * Primary Operator, Autonomous DevOps, and Platform Save Engine.
+ */
+@Entity(
+    tableName = "agent_command_logs",
+    indices = [Index(value = ["accountId"]), Index(value = ["status"]), Index(value = ["createdAt"])]
+)
+data class AgentCommandLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long = 0L,
+    val projectId: Long = 0L,
+    val agentName: String,
+    val actionType: String, // PROJECT_CREATE, TASK_CREATE, SNAPSHOT, FILE_PATCH, PLATFORM_SAVE, SYSTEM_AUDIT, etc.
+    val commandInput: String = "",
+    val target: String = "",
+    val status: String, // SUCCESS, FAILED, BLOCKED, ADVISORY
+    val detailSummary: String,
+    val auditPayload: String = "",
+    val durationMs: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Chronological agent lifecycle and operational status transition log
+ * (ONLINE, IDLE, THINKING, EXECUTING, SAVING, COMPLETED, PAUSED, ERROR).
+ */
+@Entity(
+    tableName = "agent_status_logs",
+    indices = [Index(value = ["accountId"]), Index(value = ["agentName"]), Index(value = ["createdAt"])]
+)
+data class AgentStatusLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long = 0L,
+    val agentName: String,
+    val agentRole: String = "OPERATIONS_MANAGER",
+    val previousStatus: String = "IDLE",
+    val currentStatus: String, // ONLINE, IDLE, THINKING, EXECUTING, SAVING, COMPLETED, PAUSED, ERROR
+    val activeTask: String = "",
+    val detail: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 
 

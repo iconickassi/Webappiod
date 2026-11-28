@@ -60,18 +60,18 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 fun SovereignCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
-    borderColor: Color = MaterialTheme.colorScheme.outline,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 1.dp
+        border = BorderStroke(0.75.dp, borderColor),
+        tonalElevation = 0.dp
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(18.dp),
             content = content
         )
     }
@@ -86,15 +86,15 @@ fun StatusBeaconPill(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(accentColor.copy(alpha = 0.14f))
-            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(999.dp))
+            .background(accentColor.copy(alpha = 0.11f))
+            .border(0.75.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(6.dp)
                 .clip(CircleShape)
                 .background(accentColor)
         )
@@ -102,7 +102,8 @@ fun StatusBeaconPill(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = accentColor,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.4.sp
         )
     }
 }

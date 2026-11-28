@@ -364,3 +364,97 @@ interface ProjectBoilerplateTemplateDao {
     @Query("DELETE FROM project_boilerplate_templates WHERE id = :templateId")
     suspend fun deleteTemplateById(templateId: Long)
 }
+
+@Dao
+interface OmaMemoryDao {
+    @Query("SELECT * FROM oma_persistent_memory WHERE accountId = :accountId ORDER BY pinned DESC, updatedAt DESC")
+    fun observeMemories(accountId: Long): Flow<List<OmaMemoryEntity>>
+
+    @Query("SELECT * FROM oma_persistent_memory WHERE accountId = :accountId ORDER BY pinned DESC, updatedAt DESC")
+    suspend fun getMemoriesOnce(accountId: Long): List<OmaMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMemory(memory: OmaMemoryEntity): Long
+
+    @Query("UPDATE oma_persistent_memory SET pinned = :pinned, updatedAt = :timestamp WHERE id = :memoryId")
+    suspend fun setPinned(memoryId: Long, pinned: Boolean, timestamp: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM oma_persistent_memory WHERE id = :memoryId")
+    suspend fun deleteMemoryById(memoryId: Long)
+}
+
+@Dao
+interface OmaChatDao {
+    @Query("SELECT * FROM oma_chat_messages WHERE accountId = :accountId ORDER BY createdAt ASC LIMIT 200")
+    fun observeChat(accountId: Long): Flow<List<OmaChatMessageEntity>>
+
+    @Query("SELECT * FROM oma_chat_messages WHERE accountId = :accountId ORDER BY createdAt DESC LIMIT 50")
+    suspend fun getRecentChatOnce(accountId: Long): List<OmaChatMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessage(message: OmaChatMessageEntity): Long
+
+    @Query("DELETE FROM oma_chat_messages WHERE accountId = :accountId")
+    suspend fun clearChatForAccount(accountId: Long)
+}
+
+@Dao
+interface OmaNotificationDao {
+    @Query("SELECT * FROM oma_notifications ORDER BY createdAt DESC LIMIT 120")
+    fun observeNotifications(): Flow<List<OmaNotificationEntity>>
+
+    @Query("SELECT COUNT(*) FROM oma_notifications WHERE isRead = 0")
+    fun observeUnreadCount(): Flow<Int>
+
+    @Query("SELECT * FROM oma_notifications ORDER BY createdAt DESC LIMIT 60")
+    suspend fun getNotificationsOnce(): List<OmaNotificationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotification(notification: OmaNotificationEntity): Long
+
+    @Query("UPDATE oma_notifications SET isRead = 1 WHERE id = :notificationId")
+    suspend fun markRead(notificationId: Long)
+
+    @Query("UPDATE oma_notifications SET isRead = 1 WHERE isRead = 0")
+    suspend fun markAllRead()
+
+    @Query("DELETE FROM oma_notifications WHERE id = :notificationId")
+    suspend fun deleteById(notificationId: Long)
+
+    @Query("DELETE FROM oma_notifications")
+    suspend fun clearAll()
+}
+
+@Dao
+interface AgentCommandLogDao {
+    @Query("SELECT * FROM agent_command_logs WHERE accountId = :accountId OR accountId = 0 ORDER BY createdAt DESC, id DESC LIMIT 300")
+    fun observeCommandLogs(accountId: Long): Flow<List<AgentCommandLogEntity>>
+
+    @Query("SELECT * FROM agent_command_logs WHERE accountId = :accountId OR accountId = 0 ORDER BY createdAt DESC, id DESC LIMIT 300")
+    suspend fun getCommandLogsOnce(accountId: Long): List<AgentCommandLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCommandLog(entry: AgentCommandLogEntity): Long
+
+    @Query("DELETE FROM agent_command_logs WHERE accountId = :accountId OR accountId = 0")
+    suspend fun clearCommandLogs(accountId: Long)
+}
+
+@Dao
+interface AgentStatusLogDao {
+    @Query("SELECT * FROM agent_status_logs WHERE accountId = :accountId OR accountId = 0 ORDER BY createdAt DESC, id DESC LIMIT 250")
+    fun observeStatusLogs(accountId: Long): Flow<List<AgentStatusLogEntity>>
+
+    @Query("SELECT * FROM agent_status_logs WHERE accountId = :accountId OR accountId = 0 ORDER BY createdAt DESC, id DESC LIMIT 250")
+    suspend fun getStatusLogsOnce(accountId: Long): List<AgentStatusLogEntity>
+
+    @Query("SELECT * FROM agent_status_logs WHERE (accountId = :accountId OR accountId = 0) AND agentName = :agentName ORDER BY createdAt DESC, id DESC LIMIT 1")
+    suspend fun getLatestStatusForAgent(accountId: Long, agentName: String): AgentStatusLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStatusLog(entry: AgentStatusLogEntity): Long
+
+    @Query("DELETE FROM agent_status_logs WHERE accountId = :accountId OR accountId = 0")
+    suspend fun clearStatusLogs(accountId: Long)
+}
+

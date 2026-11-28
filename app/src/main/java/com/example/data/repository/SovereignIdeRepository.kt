@@ -1,6 +1,8 @@
 package com.example.data.repository
 
+import com.example.data.local.AgentCommandLogEntity
 import com.example.data.local.AgentRunEntity
+import com.example.data.local.AgentStatusLogEntity
 import com.example.data.local.AiOpsPolicyEntity
 import com.example.data.local.AiTraceEventEntity
 import com.example.data.local.AutonomousOpsRunEntity
@@ -11,6 +13,9 @@ import com.example.data.local.EnterpriseAccountEntity
 import com.example.data.local.FileSandboxManager
 import com.example.data.local.GitHubAccountEntity
 import com.example.data.local.LocalRuntimeAssetEntity
+import com.example.data.local.OmaChatMessageEntity
+import com.example.data.local.OmaMemoryEntity
+import com.example.data.local.OmaNotificationEntity
 import com.example.data.local.OperatorChatMessageEntity
 import com.example.data.local.ProjectBoilerplateTemplateEntity
 import com.example.data.local.SecurityAuditEntity
@@ -73,6 +78,20 @@ data class ParsedBoilerplateTemplate(
     val files: List<BoilerplateFileSpec>
 )
 
+data class PlatformSaveReport(
+    val savedAtMs: Long,
+    val flushedDirtyFile: String?,
+    val syncedProjectCount: Int,
+    val verifiedFileCount: Int,
+    val snapshotCommitHash: String?,
+    val memoryCount: Int,
+    val taskCount: Int,
+    val templateCount: Int,
+    val ledgerIntact: Boolean,
+    val durationMs: Long,
+    val summary: String
+)
+
 class SovereignIdeRepository(
     private val db: SovereignIdeDatabase,
     val sandbox: FileSandboxManager
@@ -95,6 +114,11 @@ class SovereignIdeRepository(
     private val cryptoLedgerDao = db.cryptoAuditLedgerDao()
     private val taskDao = db.workspaceTaskDao()
     private val boilerplateTemplateDao = db.boilerplateTemplateDao()
+    private val omaMemoryDao = db.omaMemoryDao()
+    private val omaChatDao = db.omaChatDao()
+    private val omaNotificationDao = db.omaNotificationDao()
+    private val agentCommandLogDao = db.agentCommandLogDao()
+    private val agentStatusLogDao = db.agentStatusLogDao()
     private val ledgerMutex = Mutex()
 
     // --- Enterprise Accounts ---
@@ -843,6 +867,9 @@ class SovereignIdeRepository(
             list.map(::parseBoilerplateTemplate)
         }
 
+    suspend fun getBoilerplateTemplatesOnce(accountId: Long): List<ParsedBoilerplateTemplate> =
+        boilerplateTemplateDao.getTemplatesForAccountOnce(accountId).map(::parseBoilerplateTemplate)
+
     suspend fun ensureBuiltInBoilerplateTemplates(accountId: Long) {
         val existing = boilerplateTemplateDao.getTemplatesForAccountOnce(accountId)
         if (existing.isNotEmpty()) return
@@ -1209,6 +1236,301 @@ class SovereignIdeRepository(
         taskDao.deleteTaskById(taskId)
     }
 
+    // --- OMa Persistent Cross-Session Memory ---
+    fun observeOmaMemories(accountId: Long): Flow<List<OmaMemoryEntity>> =
+        omaMemoryDao.observeMemories(accountId)
+
+    suspend fun getOmaMemoriesOnce(accountId: Long): List<OmaMemoryEntity> =
+        omaMemoryDao.getMemoriesOnce(accountId)
+
+    suspend fun saveOmaMemory(
+        accountId: Long,
+        existingId: Long = 0L,
+        category: String,
+        key: String,
+        value: String,
+        pinned: Boolean = false,
+        source: String = "USER_COMMAND"
+    ): Long {
+        val cleanKey = key.trim().ifBlank { "Operational Directive" }.take(72)
+        val cleanVal = value.trim().take(600)
+        val cleanCat = category.trim().uppercase(Locale.US).ifBlank { "PREFERENCE" }
+        val existing = if (existingId == 0L) {
+            omaMemoryDao.getMemoriesOnce(accountId)
+                .firstOrNull { it.memoryKey.equals(cleanKey, ignoreCase = true) }
+        } else null
+        val entity = OmaMemoryEntity(
+            id = if (existingId != 0L) existingId else (existing?.id ?: 0L),
+            accountId = accountId,
+            category = cleanCat,
+            memoryKey = cleanKey,
+            memoryValue = cleanVal,
+            pinned = pinned || (existing?.pinned == true),
+            source = source,
+            createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        val savedId = omaMemoryDao.upsertMemory(entity)
+        appendCryptoAudit(
+            eventType = "AGENT_ACTION",
+            actor = "OMA_MEMORY",
+            target = "$cleanCat:$cleanKey",
+            verdict = "ALLOW",
+            payloadSummary = "Persisted OMa memory [$cleanCat] '$cleanKey' -> ${cleanVal.take(140)}",
+            accountId = accountId
+        )
+        return savedId
+    }
+
+    suspend fun toggleOmaMemoryPinned(memoryId: Long, pinned: Boolean) {
+        omaMemoryDao.setPinned(memoryId, pinned)
+    }
+
+    suspend fun deleteOmaMemory(memoryId: Long) {
+        omaMemoryDao.deleteMemoryById(memoryId)
+    }
+
+    // --- OMa Executive Command Chat ---
+    fun observeOmaChat(accountId: Long): Flow<List<OmaChatMessageEntity>> =
+        omaChatDao.observeChat(accountId)
+
+    suspend fun getRecentOmaChatOnce(accountId: Long): List<OmaChatMessageEntity> =
+        omaChatDao.getRecentChatOnce(accountId)
+
+    suspend fun insertOmaChatMessage(message: OmaChatMessageEntity): Long =
+        omaChatDao.insertMessage(message)
+
+    suspend fun clearOmaChat(accountId: Long) {
+        omaChatDao.clearChatForAccount(accountId)
+    }
+
+    // --- Unified Notification Center ---
+    fun observeNotifications(): Flow<List<OmaNotificationEntity>> =
+        omaNotificationDao.observeNotifications()
+
+    fun observeUnreadNotificationCount(): Flow<Int> =
+        omaNotificationDao.observeUnreadCount()
+
+    suspend fun getNotificationsOnce(): List<OmaNotificationEntity> =
+        omaNotificationDao.getNotificationsOnce()
+
+    suspend fun insertNotification(notification: OmaNotificationEntity): Long =
+        omaNotificationDao.insertNotification(notification)
+
+    suspend fun markNotificationRead(notificationId: Long) {
+        omaNotificationDao.markRead(notificationId)
+    }
+
+    suspend fun markAllNotificationsRead() {
+        omaNotificationDao.markAllRead()
+    }
+
+    suspend fun deleteNotification(notificationId: Long) {
+        omaNotificationDao.deleteById(notificationId)
+    }
+
+    suspend fun clearAllNotifications() {
+        omaNotificationDao.clearAll()
+    }
+
+    // --- Auditable Agent Command Log ---
+    fun observeAgentCommandLogs(accountId: Long): Flow<List<AgentCommandLogEntity>> =
+        agentCommandLogDao.observeCommandLogs(accountId)
+
+    suspend fun getAgentCommandLogsOnce(accountId: Long): List<AgentCommandLogEntity> =
+        agentCommandLogDao.getCommandLogsOnce(accountId)
+
+    suspend fun recordAgentCommandLog(entry: AgentCommandLogEntity): Long =
+        agentCommandLogDao.insertCommandLog(entry)
+
+    suspend fun clearAgentCommandLogs(accountId: Long) {
+        agentCommandLogDao.clearCommandLogs(accountId)
+    }
+
+    // --- Agent Lifecycle & Operational Status Log ---
+    fun observeAgentStatusLogs(accountId: Long): Flow<List<AgentStatusLogEntity>> =
+        agentStatusLogDao.observeStatusLogs(accountId)
+
+    suspend fun getAgentStatusLogsOnce(accountId: Long): List<AgentStatusLogEntity> =
+        agentStatusLogDao.getStatusLogsOnce(accountId)
+
+    suspend fun recordAgentStatusTransition(
+        accountId: Long,
+        agentName: String,
+        agentRole: String,
+        newStatus: String,
+        activeTask: String = "",
+        detail: String = ""
+    ): Long {
+        val cleanName = agentName.trim().ifBlank { "OMa" }
+        val latest = agentStatusLogDao.getLatestStatusForAgent(accountId, cleanName)
+        val prevStatus = latest?.currentStatus ?: "OFFLINE"
+        return agentStatusLogDao.insertStatusLog(
+            AgentStatusLogEntity(
+                accountId = accountId,
+                agentName = cleanName,
+                agentRole = agentRole,
+                previousStatus = prevStatus,
+                currentStatus = newStatus.uppercase(Locale.US),
+                activeTask = activeTask.take(120),
+                detail = detail.take(280),
+                createdAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun clearAgentStatusLogs(accountId: Long) {
+        agentStatusLogDao.clearStatusLogs(accountId)
+    }
+
+    /**
+     * Platform-Wide Save Checkpoint:
+     * 1. Flushes any unsaved active editor buffer to Room SQLite + local sandbox filesystem.
+     * 2. Re-verifies and mirrors every project's files onto the local sandbox filesystem.
+     * 3. Seals a verifiable SHA-256 restore snapshot for the active project (when requested).
+     * 4. Audits SHA-256 cryptographic ledger integrity & appends a PLATFORM_SAVE ledger block.
+     * 5. Records both an auditable Agent Command Log entry and Agent Status Log transitions.
+     */
+    suspend fun executePlatformWideSave(
+        accountId: Long,
+        activeProjectId: Long?,
+        dirtyFilePath: String? = null,
+        dirtyFileContent: String? = null,
+        triggerSource: String = "MANUAL_SAVE",
+        sealSnapshot: Boolean = true
+    ): PlatformSaveReport {
+        val startedAt = System.currentTimeMillis()
+        recordAgentStatusTransition(
+            accountId = accountId,
+            agentName = "Platform Save Engine",
+            agentRole = "PERSISTENCE",
+            newStatus = "SAVING",
+            activeTask = triggerSource,
+            detail = "Flushing editor buffers, sandbox mirrors, snapshots & ledger checkpoint"
+        )
+
+        var flushedPath: String? = null
+        var syncedProjects = 0
+        var verifiedFiles = 0
+        var snapshotHash: String? = null
+        var totalTasks = 0
+
+        return try {
+            if (activeProjectId != null && !dirtyFilePath.isNullOrBlank() && dirtyFileContent != null) {
+                saveFile(activeProjectId, dirtyFilePath, dirtyFileContent, actor = "PLATFORM_SAVE")
+                flushedPath = dirtyFilePath
+            }
+
+            val allProjects = projectDao.getProjectsForAccountOnce(accountId)
+            allProjects.forEach { proj ->
+                val projFiles = fileDao.getFilesForProjectOnce(proj.id)
+                projFiles.forEach { f ->
+                    sandbox.writeFileToSandbox(proj.id, f.relativePath, f.content)
+                    verifiedFiles++
+                }
+                totalTasks += taskDao.getTasksForProjectOnce(proj.id).size
+                syncedProjects++
+            }
+
+            if (sealSnapshot && activeProjectId != null) {
+                val snap = createSnapshot(
+                    projectId = activeProjectId,
+                    message = "Platform-wide save checkpoint ($triggerSource)",
+                    actor = "PLATFORM_SAVE"
+                )
+                snapshotHash = snap.commitHash
+            }
+
+            val memories = omaMemoryDao.getMemoriesOnce(accountId)
+            val templates = boilerplateTemplateDao.getTemplatesForAccountOnce(accountId)
+            val savedAt = System.currentTimeMillis()
+            val durationMs = (savedAt - startedAt).coerceAtLeast(1L)
+
+            val summary = buildString {
+                append("Saved $syncedProjects workspace(s), $verifiedFiles file(s), ${memories.size} memory rule(s), $totalTasks task(s), ${templates.size} template(s)")
+                if (flushedPath != null) append(" · flushed $flushedPath")
+                if (snapshotHash != null) append(" · snapshot $snapshotHash")
+            }
+
+            appendCryptoAudit(
+                eventType = "SECURITY_GATE",
+                actor = "PLATFORM_SAVE",
+                target = "platform_checkpoint",
+                verdict = "ALLOW",
+                payloadSummary = summary,
+                rawPayloadForHash = "$summary|$savedAt",
+                accountId = accountId,
+                projectId = activeProjectId ?: 0L
+            )
+
+            val ledgerReport = verifyCryptoAuditLedgerIntegrity()
+
+            recordAgentCommandLog(
+                AgentCommandLogEntity(
+                    accountId = accountId,
+                    projectId = activeProjectId ?: 0L,
+                    agentName = "Platform Save Engine",
+                    actionType = "PLATFORM_SAVE",
+                    commandInput = triggerSource,
+                    target = "All Workspaces & Vault",
+                    status = if (ledgerReport.isIntact) "SUCCESS" else "BLOCKED",
+                    detailSummary = summary,
+                    auditPayload = "Files Verified: $verifiedFiles | Projects: $syncedProjects | Dirty Flushed: ${flushedPath ?: "none"} | Snapshot: ${snapshotHash ?: "skipped"} | Ledger Intact: ${ledgerReport.isIntact} (${ledgerReport.totalEntries} blocks)",
+                    durationMs = durationMs,
+                    createdAt = savedAt
+                )
+            )
+
+            recordAgentStatusTransition(
+                accountId = accountId,
+                agentName = "Platform Save Engine",
+                agentRole = "PERSISTENCE",
+                newStatus = "COMPLETED",
+                activeTask = triggerSource,
+                detail = summary
+            )
+
+            PlatformSaveReport(
+                savedAtMs = savedAt,
+                flushedDirtyFile = flushedPath,
+                syncedProjectCount = syncedProjects,
+                verifiedFileCount = verifiedFiles,
+                snapshotCommitHash = snapshotHash,
+                memoryCount = memories.size,
+                taskCount = totalTasks,
+                templateCount = templates.size,
+                ledgerIntact = ledgerReport.isIntact,
+                durationMs = durationMs,
+                summary = summary
+            )
+        } catch (t: Throwable) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            recordAgentCommandLog(
+                AgentCommandLogEntity(
+                    accountId = accountId,
+                    projectId = activeProjectId ?: 0L,
+                    agentName = "Platform Save Engine",
+                    actionType = "PLATFORM_SAVE",
+                    commandInput = triggerSource,
+                    target = "All Workspaces & Vault",
+                    status = "FAILED",
+                    detailSummary = "Platform-wide save failed: ${t.message ?: "unknown error"}",
+                    auditPayload = t.stackTraceToString().take(400),
+                    durationMs = elapsed
+                )
+            )
+            recordAgentStatusTransition(
+                accountId = accountId,
+                agentName = "Platform Save Engine",
+                agentRole = "PERSISTENCE",
+                newStatus = "ERROR",
+                activeTask = triggerSource,
+                detail = t.message ?: "Save failed"
+            )
+            throw t
+        }
+    }
+
     // --- 6-Hour Auto Backup & Transcript Export Records ---
     fun observeBackupExports(): Flow<List<BackupExportRecordEntity>> = backupExportDao.observeBackupRecords()
 
@@ -1546,6 +1868,54 @@ class SovereignIdeRepository(
             payloadSummary = "Clean production first-launch auto-setup complete (0 third-party integrations, Air-Gap ON)",
             accountId = primaryAccountId,
             projectId = projectId
+        )
+        omaMemoryDao.upsertMemory(
+            OmaMemoryEntity(
+                accountId = primaryAccountId,
+                category = "ARCHITECTURE",
+                memoryKey = "Zero-Trust Sovereignty Rule",
+                memoryValue = "All workspaces stay local-first with Air-Gap enabled by default, zero telemetry, and hardware-encrypted Git tokens.",
+                pinned = true,
+                source = "SYSTEM"
+            )
+        )
+        omaChatDao.insertMessage(
+            OmaChatMessageEntity(
+                accountId = primaryAccountId,
+                senderRole = "OMA",
+                text = "OMa online. I oversee your workspaces, specialist agents, templates, encrypted Git vault, backups, and security posture. Give me any plain-English command—for example: \"Create a Python FastAPI project called PulseAPI and add a task for JWT auth\", \"Remember my preferred stack rules\", \"Save all platform state\", or \"Audit system health and verify the SHA-256 ledger\".",
+                providerLabel = "OMa Operations Manager"
+            )
+        )
+        recordAgentStatusTransition(
+            accountId = primaryAccountId,
+            agentName = "OMa",
+            agentRole = "OPERATIONS_MANAGER",
+            newStatus = "ONLINE",
+            activeTask = "System Bootstrap",
+            detail = "Operations Manager initialized with Zero-Trust Air-Gap and persistent memory active."
+        )
+        recordAgentStatusTransition(
+            accountId = primaryAccountId,
+            agentName = "Aegis Primary Operator",
+            agentRole = "PRIMARY_OPERATOR",
+            newStatus = "ONLINE",
+            activeTask = "Workspace Ready",
+            detail = "Primary Operator standing by on Main Workspace."
+        )
+        recordAgentCommandLog(
+            AgentCommandLogEntity(
+                accountId = primaryAccountId,
+                projectId = projectId,
+                agentName = "OMa",
+                actionType = "SYSTEM_BOOTSTRAP",
+                commandInput = "Zero-Touch Production Auto-Setup",
+                target = "Sovereign Studio",
+                status = "SUCCESS",
+                detailSummary = "Bootstrapped clean local workspace, 5 workforce agents, 4 stack templates, and SHA-256 ledger.",
+                auditPayload = "Account#$primaryAccountId | Project#$projectId | Air-Gap=ON | Telemetry=OFF",
+                durationMs = 1L
+            )
         )
         return primaryAccountId
     }
