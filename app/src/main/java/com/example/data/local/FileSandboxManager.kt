@@ -60,6 +60,24 @@ class FileSandboxManager(private val context: Context) {
         root.deleteRecursively()
     }
 
+    suspend fun deleteAllSandboxes() = withContext(Dispatchers.IO) {
+        runCatching {
+            workspacesRoot.deleteRecursively()
+            workspacesRoot.mkdirs()
+        }
+    }
+
+    suspend fun ensurePrivateRuntimeDirs() = withContext(Dispatchers.IO) {
+        listOf(
+            File(context.filesDir, "sovereign_workspaces"),
+            File(context.filesDir, "aegis_runtime/models"),
+            File(context.filesDir, "aegis_runtime/scripts"),
+            File(context.filesDir, "aegis_backups")
+        ).forEach { dir ->
+            if (!dir.exists()) dir.mkdirs()
+        }
+    }
+
     suspend fun exportProjectToZip(
         projectName: String,
         files: List<WorkspaceFileEntity>,

@@ -1486,65 +1486,80 @@ class SovereignIdeRepository(
     suspend fun updateAgentRunStatus(runId: Long, status: String) = agentRunDao.updateStatus(runId, status)
 
     /**
-     * Seeds 2 strictly isolated Enterprise Accounts + 5-agent workforce each + starter projects on first boot.
+     * Zero-Touch Production Auto-Setup:
+     * Provisions a spotless single Sovereign account, 5 specialist AI agents, 4 reusable stack
+     * boilerplate templates, and 1 clean workspace with zero demo/test data or pre-connected platforms.
      */
     suspend fun ensureEnterpriseSeedData(): Long {
+        sandbox.ensurePrivateRuntimeDirs()
         val existing = accountDao.getAllAccountsOnce()
         if (existing.isNotEmpty()) {
             existing.forEach { ensureBuiltInBoilerplateTemplates(it.id) }
             return existing.first().id
         }
 
-        val personalId = accountDao.insertAccount(
+        val primaryAccountId = accountDao.insertAccount(
             EnterpriseAccountEntity(
-                orgName = "Personal Sovereign Lab",
-                handle = "sovereign-personal",
+                orgName = "Sovereign Studio",
+                handle = "sovereign",
                 tierLabel = "SOVEREIGN_PERSONAL",
-                isolationNamespace = "ns_personal_core"
+                isolationNamespace = "ns_sovereign_core"
             )
         )
-        seedDefaultWorkforceForAccount(personalId)
-        seedDefaultOpsForAccount(personalId)
-        ensureBuiltInBoilerplateTemplates(personalId)
-        createProject(
-            accountId = personalId,
-            name = "Aegis Command Web App",
-            description = "v0-ready zero-trust web application with live mobile/desktop preview and instant Operator iteration.",
-            templateType = "WEB_APP"
-        )
-        createProject(
-            accountId = personalId,
-            name = "Polyglot Core Service",
-            description = "Desktop-grade Kotlin & JSON architecture module ready for GitHub push or laptop handoff.",
-            templateType = "KOTLIN_ANDROID"
-        )
+        seedDefaultWorkforceForAccount(primaryAccountId)
+        seedDefaultOpsForAccount(primaryAccountId)
+        ensureBuiltInBoilerplateTemplates(primaryAccountId)
 
-        val enterpriseId = accountDao.insertAccount(
-            EnterpriseAccountEntity(
-                orgName = "Client Delivery Enterprise",
-                handle = "client-delivery",
-                tierLabel = "ENTERPRISE_PROD",
-                isolationNamespace = "ns_enterprise_prod"
+        val projectId = projectDao.insertProject(
+            WorkspaceProjectEntity(
+                accountId = primaryAccountId,
+                name = "Main Workspace",
+                description = "Clean local zero-trust workspace ready for any language or stack.",
+                templateType = "BLANK",
+                category = "GENERAL",
+                containerProfile = "STRICT_SANDBOX",
+                vibeMode = "PRODUCTION_ENGINEER",
+                tagsCsv = ""
             )
         )
-        seedDefaultWorkforceForAccount(enterpriseId)
-        seedDefaultOpsForAccount(enterpriseId)
-        ensureBuiltInBoilerplateTemplates(enterpriseId)
-        createProject(
-            accountId = enterpriseId,
-            name = "Enterprise Ops Portal",
-            description = "Isolated client delivery workspace with independent files, agents, and handoff history.",
-            templateType = "WEB_APP"
+        saveFile(
+            projectId = projectId,
+            relativePath = "README.md",
+            content = "# Main Workspace\n\nSovereign zero-trust workspace initialized on device.\n\n- Command the **Operator** to scaffold or build in any language.\n- Open **Enterprise > Templates & Stacks** to spin up reusable boilerplate stacks.\n- Open **Enterprise > GitHub & Deploy** to connect your encrypted Git accounts.\n",
+            actor = "SEED"
         )
-
-        logAudit(
-            category = "SANDBOX",
-            actor = "AEGIS_BOOT",
-            target = "enterprise_vault",
+        insertOperatorMessage(
+            OperatorChatMessageEntity(
+                accountId = primaryAccountId,
+                projectId = projectId,
+                senderRole = "OPERATOR",
+                text = "Aegis Sovereign IDE auto-setup complete. Zero-Trust Air-Gap, full behind-the-scenes thinking traces, 6-hour backups, and local .gguf model detection are active. Tell me what you want to build or pick a stack blueprint from New Project.",
+                providerLabel = "Aegis Primary Operator",
+                previewReady = false
+            )
+        )
+        appendCryptoAudit(
+            eventType = "LEDGER_CHECKPOINT",
+            actor = "AEGIS_AUTO_SETUP",
+            target = "sovereign_vault",
             verdict = "ALLOW",
-            details = "Seeded 2 isolated enterprise accounts, 10 workforce agents, and local sandboxes."
+            payloadSummary = "Clean production first-launch auto-setup complete (0 third-party integrations, Air-Gap ON)",
+            accountId = primaryAccountId,
+            projectId = projectId
         )
-        return personalId
+        return primaryAccountId
+    }
+
+    /**
+     * Wipes all local Room tables, workspace sandboxes, test logs, and temporary data,
+     * then immediately bootstraps a fresh clean production slate.
+     */
+    suspend fun factoryResetToCleanProductionSlate(): Long {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            db.clearAllTables()
+        }
+        sandbox.deleteAllSandboxes()
+        return ensureEnterpriseSeedData()
     }
 
     private fun buildTemplateFiles(projectName: String, templateType: String): Map<String, String> {

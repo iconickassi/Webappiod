@@ -385,6 +385,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 folderLabel = savedSettings.ggufFolderLabel,
                 currentSettings = savedSettings
             )
+
+            if (!savedSettings.firstLaunchAutoSetupComplete) {
+                prefsRepo.markFirstLaunchAutoSetupComplete()
+                showMessage("Aegis IDE auto-setup complete — Air-Gap, 6h backups & local .gguf bridge ready")
+            }
         }
 
         viewModelScope.launch {
@@ -2029,6 +2034,52 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 payloadSummary = "Sovereign Vault session locked",
                 accountId = _selectedAccountId.value
             )
+        }
+    }
+
+    /**
+     * Resets all temporary test data, logs, demo workspaces, and transient runtime metrics,
+     * then immediately re-runs zero-touch production auto-setup.
+     */
+    fun factoryResetToCleanProductionSlate() {
+        viewModelScope.launch {
+            if (webServerState.value.isRunning) {
+                webServer.stop("Factory reset to clean production slate")
+            }
+            _pendingAttachments.value = emptyList()
+            _githubRepos.value = emptyList()
+            _githubStatus.value = null
+            _opsLiveStatus.value = null
+            _latestBackupShareUri.value = null
+            _editorBuffer.value = EditorBufferState()
+            _diagnostics.value = emptyList()
+            _previewConsole.value = emptyList()
+            _terminalLogs.value = listOf(
+                TerminalEntry(
+                    command = "boot",
+                    output = "Aegis Sovereign Sandbox Shell initialized (clean production slate). Zero-Trust Air-Gap active."
+                )
+            )
+            prefsRepo.resetToCleanProductionDefaults(preserveBackupEmail = true)
+            val cleanAccountId = repository.factoryResetToCleanProductionSlate()
+            _isVaultUnlocked.value = true
+            _vaultAuthError.value = null
+            selectAccount(cleanAccountId)
+            val freshSettings = prefsRepo.getSettingsOnce()
+            TraceBackupExportManager.schedulePeriodicBackup(
+                context = getApplication(),
+                enabled = freshSettings.autoBackupEnabled,
+                intervalHours = freshSettings.backupIntervalHours
+            )
+            modelBridge.scanAndSyncFolder(
+                accountId = cleanAccountId,
+                treeUriString = freshSettings.ggufFolderUri,
+                folderLabel = freshSettings.ggufFolderLabel,
+                currentSettings = freshSettings
+            )
+            _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
+            _ledgerStorageMetrics.value = repository.getCryptoLedgerStorageMetrics()
+            showMessage("Factory reset complete — clean production slate auto-configured")
         }
     }
 

@@ -838,3 +838,55 @@ fun LedgerSecureWipeDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+@Composable
+fun FactoryResetProductionDialog(
+    onDismiss: () -> Unit,
+    onConfirmReset: () -> Unit
+) {
+    var confirmPhrase by remember { mutableStateOf("") }
+    val valid = confirmPhrase.trim().equals("RESET", ignoreCase = true)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Warning, contentDescription = null, tint = CrimsonLock)
+                Text("Reset to Clean Production Slate")
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Clears all test workspaces, temporary logs, AI traces, demo records, and stored Git/platform credentials, then immediately re-runs zero-touch auto-setup (Air-Gap ON, 6h backup schedule preserved, fresh SHA-256 genesis ledger).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = confirmPhrase,
+                    onValueChange = { confirmPhrase = it },
+                    label = { Text("Type RESET to confirm clean factory reset") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("factory_reset_confirm_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirmReset()
+                    onDismiss()
+                },
+                enabled = valid,
+                colors = ButtonDefaults.buttonColors(containerColor = CrimsonLock),
+                modifier = Modifier.testTag("confirm_factory_reset_button")
+            ) {
+                Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Reset Now")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+

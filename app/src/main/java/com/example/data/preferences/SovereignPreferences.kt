@@ -95,7 +95,10 @@ data class SovereignSettings(
     val vaultPassphraseSalt: String = "",
     val vaultPassphraseHash: String = "",
     val vaultAutoLockOnBackground: Boolean = true,
-    val vaultDeviceCredentialEnabled: Boolean = true
+    val vaultDeviceCredentialEnabled: Boolean = true,
+    // Zero-Touch First-Launch Auto-Setup State
+    val firstLaunchAutoSetupComplete: Boolean = false,
+    val autoSetupCompletedAtMs: Long = 0L
 ) {
     companion object {
         const val DEFAULT_MASTER_SYSTEM_PROMPT =
@@ -166,6 +169,9 @@ class SovereignPreferencesRepository(private val context: Context) {
         val VAULT_PASS_HASH = stringPreferencesKey("vault_pass_hash")
         val VAULT_AUTO_LOCK_BG = booleanPreferencesKey("vault_auto_lock_bg")
         val VAULT_DEVICE_CRED = booleanPreferencesKey("vault_device_cred")
+        // Zero-Touch First-Launch Auto-Setup
+        val AUTO_SETUP_COMPLETE = booleanPreferencesKey("auto_setup_complete")
+        val AUTO_SETUP_AT_MS = longPreferencesKey("auto_setup_at_ms")
     }
 
     val settingsFlow: Flow<SovereignSettings> = context.sovereignDataStore.data.map { prefs ->
@@ -237,7 +243,9 @@ class SovereignPreferencesRepository(private val context: Context) {
             vaultPassphraseSalt = prefs[Keys.VAULT_PASS_SALT] ?: "",
             vaultPassphraseHash = prefs[Keys.VAULT_PASS_HASH] ?: "",
             vaultAutoLockOnBackground = prefs[Keys.VAULT_AUTO_LOCK_BG] ?: true,
-            vaultDeviceCredentialEnabled = prefs[Keys.VAULT_DEVICE_CRED] ?: true
+            vaultDeviceCredentialEnabled = prefs[Keys.VAULT_DEVICE_CRED] ?: true,
+            firstLaunchAutoSetupComplete = prefs[Keys.AUTO_SETUP_COMPLETE] ?: false,
+            autoSetupCompletedAtMs = prefs[Keys.AUTO_SETUP_AT_MS] ?: 0L
         )
     }
 
@@ -411,6 +419,29 @@ class SovereignPreferencesRepository(private val context: Context) {
             it[Keys.VAULT_LOCK_ENABLED] = lockEnabled
             it[Keys.VAULT_AUTO_LOCK_BG] = autoLockOnBackground
             it[Keys.VAULT_DEVICE_CRED] = deviceCredentialEnabled
+        }
+    }
+
+    suspend fun markFirstLaunchAutoSetupComplete() {
+        context.sovereignDataStore.edit {
+            it[Keys.AUTO_SETUP_COMPLETE] = true
+            it[Keys.AUTO_SETUP_AT_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun resetToCleanProductionDefaults(preserveBackupEmail: Boolean = true) {
+        val current = getSettingsOnce()
+        context.sovereignDataStore.edit { prefs ->
+            prefs.clear()
+            if (preserveBackupEmail && current.backupEmailRecipient.isNotBlank()) {
+                prefs[Keys.BACKUP_EMAIL] = current.backupEmailRecipient
+            }
+            prefs[Keys.AIR_GAP] = true
+            prefs[Keys.FULL_THINKING] = true
+            prefs[Keys.AUTO_BACKUP_ENABLED] = true
+            prefs[Keys.BACKUP_INTERVAL_HOURS] = 6
+            prefs[Keys.AUTO_SETUP_COMPLETE] = true
+            prefs[Keys.AUTO_SETUP_AT_MS] = System.currentTimeMillis()
         }
     }
 }

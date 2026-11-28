@@ -100,6 +100,7 @@ import com.example.ui.components.AiEngineAndUploadPanel
 import com.example.ui.components.AiTracingAndBackupsPanel
 import com.example.ui.components.BoilerplateTemplatesStudioPanel
 import com.example.ui.components.DesignStudioPanel
+import com.example.ui.components.FactoryResetProductionDialog
 import com.example.ui.components.GitHubAccountEditorDialog
 import com.example.ui.components.LedgerArchivePruneDialog
 import com.example.ui.components.LedgerSecureWipeDialog
@@ -230,6 +231,7 @@ fun EnterpriseStudioScreen(
     onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
     onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
     onLockVaultNow: () -> Unit,
+    onFactoryResetToProduction: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeSection by remember { mutableStateOf(EnterpriseSection.AI_ENGINE_UPLOAD) }
@@ -533,7 +535,8 @@ fun EnterpriseStudioScreen(
                                 onDirectWipeLedger = onDirectWipeLedger,
                                 onSetupVaultPassphrase = onSetupVaultPassphrase,
                                 onUpdateVaultLockPolicy = onUpdateVaultLockPolicy,
-                                onLockVaultNow = onLockVaultNow
+                                onLockVaultNow = onLockVaultNow,
+                                onFactoryResetToProduction = onFactoryResetToProduction
                             )
                         }
                     }
@@ -1103,7 +1106,8 @@ private fun ZeroTrustAndLlmSection(
     onDirectWipeLedger: (Boolean, Boolean) -> Unit,
     onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
     onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
-    onLockVaultNow: () -> Unit
+    onLockVaultNow: () -> Unit,
+    onFactoryResetToProduction: () -> Unit
 ) {
     var selectedProvider by remember(settings.llmProvider) { mutableStateOf(settings.llmProvider) }
     var endpointUrl by remember(settings.llmEndpointUrl) { mutableStateOf(settings.llmEndpointUrl) }
@@ -1117,9 +1121,63 @@ private fun ZeroTrustAndLlmSection(
     var ledgerFilter by remember { mutableStateOf("ALL") }
     var showArchivePruneDialog by remember { mutableStateOf(false) }
     var showSecureWipeDialog by remember { mutableStateOf(false) }
+    var showFactoryResetDialog by remember { mutableStateOf(false) }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Production Launch Readiness & Clean Factory Reset Card
+        SovereignCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.RocketLaunch, contentDescription = null, tint = SovereignEmerald)
+                    Column {
+                        Text("Production Auto-Setup & Launch Status", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Zero-touch first-launch provisioning is active. All temporary test metrics and pre-seeded third-party integrations are disabled.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                StatusBeaconPill(
+                    label = if (settings.firstLaunchAutoSetupComplete) "LAUNCH READY" else "INITIALIZING",
+                    accentColor = SovereignEmerald
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusBeaconPill("AUTO-SETUP OK", SovereignEmerald)
+                StatusBeaconPill(
+                    if (settings.airGapEnforced) "AIR-GAP LOCKED" else "EGRESS CUSTOM",
+                    if (settings.airGapEnforced) SovereignEmerald else AmberSignal
+                )
+                StatusBeaconPill(
+                    if (settings.autoBackupEnabled) "${settings.backupIntervalHours}H BACKUP ON" else "BACKUP PAUSED",
+                    if (settings.autoBackupEnabled) ElectricCyan else AmberSignal
+                )
+                StatusBeaconPill("0 TEST CONNECTORS", SovereignEmerald)
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { showFactoryResetDialog = true },
+                modifier = Modifier.fillMaxWidth().testTag("factory_reset_production_button")
+            ) {
+                Icon(Icons.Default.DeleteForever, contentDescription = null, tint = CrimsonLock, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Reset Test Data to Clean Production Slate", color = CrimsonLock)
+            }
+        }
         // Sovereign Vault Login & Passphrase Protection
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1590,6 +1648,13 @@ private fun ZeroTrustAndLlmSection(
             onDismiss = { showSecureWipeDialog = false },
             onArchiveThenWipe = onArchiveAndWipeLedger,
             onDirectWipe = onDirectWipeLedger
+        )
+    }
+
+    if (showFactoryResetDialog) {
+        FactoryResetProductionDialog(
+            onDismiss = { showFactoryResetDialog = false },
+            onConfirmReset = onFactoryResetToProduction
         )
     }
 }

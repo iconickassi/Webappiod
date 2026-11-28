@@ -553,7 +553,8 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onDirectWipeLedger = viewModel::secureWipeCryptoLedgerDirect,
                             onSetupVaultPassphrase = viewModel::setupOrUpdateVaultPassphrase,
                             onUpdateVaultLockPolicy = viewModel::updateVaultLockPolicy,
-                            onLockVaultNow = viewModel::lockVaultNow
+                            onLockVaultNow = viewModel::lockVaultNow,
+                            onFactoryResetToProduction = viewModel::factoryResetToCleanProductionSlate
                         )
                     }
                 }
