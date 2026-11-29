@@ -35,12 +35,14 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +72,7 @@ import com.example.ui.theme.AmberSignal
 import com.example.ui.theme.CornerStyleOption
 import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
+import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PlatformFontOption
 import com.example.ui.theme.SovereignEmerald
@@ -90,6 +93,10 @@ fun DesignStudioPanel(
     savedDesign: DesignCustomization,
     liveDesign: DesignCustomization,
     customPresets: List<CustomColorPresetSlot>,
+    autoSaveOnChange: Boolean,
+    autoSaveDebounceMs: Long,
+    isAutoSaving: Boolean,
+    onUpdateAutoSaveOnChange: (enabled: Boolean, debounceMs: Long) -> Unit,
     onPreviewDesign: (DesignCustomization) -> Unit,
     onSaveDesign: (DesignCustomization) -> Unit,
     onDiscardDesign: () -> Unit,
@@ -167,8 +174,13 @@ fun DesignStudioPanel(
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Explicit Save Status & Commit Bar
+        // Explicit Save Status, Auto-Save Debounce Preference & Commit Bar
         SovereignCard(modifier = Modifier.fillMaxWidth()) {
+            val delayLabel = if (autoSaveDebounceMs >= 1000L) {
+                "${autoSaveDebounceMs / 1000.0}s"
+            } else {
+                "${autoSaveDebounceMs}ms"
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -177,19 +189,84 @@ fun DesignStudioPanel(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Design & Theme Persistence", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        StatusBeaconPill(
-                            label = if (hasUnsavedChanges) "UNSAVED" else "SAVED",
-                            accentColor = if (hasUnsavedChanges) AmberSignal else SovereignEmerald
-                        )
+                        val (pillLabel, pillColor) = when {
+                            isAutoSaving -> "AUTO-SAVING…" to ElectricCyan
+                            hasUnsavedChanges -> "UNSAVED" to AmberSignal
+                            else -> "SAVED" to SovereignEmerald
+                        }
+                        StatusBeaconPill(label = pillLabel, accentColor = pillColor)
                     }
                     Text(
-                        if (hasUnsavedChanges) "Changes are previewing live. Tap Save Colors & Fonts to persist across restarts."
-                        else "All colors, ${liveDesign.fontOption.displayName} (${liveDesign.fontSizeSp}sp), and corners are saved locally.",
+                        when {
+                            isAutoSaving -> "Batching changes — writing to local DataStore after $delayLabel pause to optimize battery & disk I/O."
+                            hasUnsavedChanges && !autoSaveOnChange -> "Auto-save is off. Tap Save Colors & Fonts to persist across restarts."
+                            hasUnsavedChanges -> "Live preview active ($delayLabel debounce) or tap Save now."
+                            else -> "All colors, ${liveDesign.fontOption.displayName} (${liveDesign.fontSizeSp}sp), and corners are saved locally."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(Modifier.height(8.dp))
+
+            // Auto-save on change toggle + battery/disk I/O debounce selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Auto-save on change",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Debounces DataStore writes during drags & edits to reduce battery usage and disk I/O.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = autoSaveOnChange,
+                    onCheckedChange = { enabled -> onUpdateAutoSaveOnChange(enabled, autoSaveDebounceMs) },
+                    modifier = Modifier.testTag("auto_save_on_change_switch")
+                )
+            }
+
+            if (autoSaveOnChange) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "DataStore Write Debounce Delay",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        400L to "400ms (Snappy)",
+                        800L to "800ms (Balanced)",
+                        1500L to "1.5s (Eco)",
+                        2500L to "2.5s (Battery)"
+                    ).forEach { (ms, label) ->
+                        FilterChip(
+                            selected = autoSaveDebounceMs == ms,
+                            onClick = { onUpdateAutoSaveOnChange(true, ms) },
+                            label = { Text(label, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp) },
+                            modifier = Modifier.testTag("auto_save_debounce_$ms")
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -201,7 +278,7 @@ fun DesignStudioPanel(
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (hasUnsavedChanges) "Save Colors & Fonts*" else "Save Colors & Fonts")
+                    Text(if (hasUnsavedChanges) "Save Now*" else "Save Colors & Fonts")
                 }
                 if (hasUnsavedChanges) {
                     OutlinedButton(

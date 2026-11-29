@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FileSandboxManager
 import com.example.data.local.SovereignIdeDatabase
+import com.example.data.preferences.DebouncedSettingsWriter
 import com.example.data.preferences.SovereignPreferencesRepository
 import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.BoilerplateFileSpec
@@ -18,6 +19,7 @@ import com.example.ui.theme.CornerStyleOption
 import com.example.ui.theme.CustomColorPresetSlot
 import com.example.ui.theme.DesignCustomization
 import com.example.ui.theme.PlatformFontOption
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -341,5 +343,72 @@ class PlatformSaveAndAuditLogsTest {
         assertNull(afterClear.customColorPresets[0].design)
         assertFalse(afterClear.customColorPresets[2].isEmpty)
         assertEquals("Editorial Ivory", afterClear.customColorPresets[2].displayTitle)
+    }
+
+    @Test
+    fun autoSaveOnChangePreferencePersistsAndDebouncesRapidDataStoreWrites() = runBlocking {
+        prefsRepo.resetToCleanProductionDefaults(preserveBackupEmail = true)
+        val initial = prefsRepo.getSettingsOnce()
+        assertTrue("Auto-save on change should default to ON", initial.autoSaveOnChange)
+        assertEquals(800L, initial.autoSaveDebounceMs)
+
+        // 1. Toggle preference OFF and adjust debounce delay, verify persistence in DataStore
+        prefsRepo.updateAutoSaveOnChange(enabled = false, debounceMs = 1500L)
+        val updatedOff = prefsRepo.getSettingsOnce()
+        assertFalse(updatedOff.autoSaveOnChange)
+        assertEquals(1500L, updatedOff.autoSaveDebounceMs)
+
+        // 2. Toggle back ON with 2500ms battery-saving delay
+        prefsRepo.updateAutoSaveOnChange(enabled = true, debounceMs = 2500L)
+        val updatedOn = prefsRepo.getSettingsOnce()
+        assertTrue(updatedOn.autoSaveOnChange)
+        assertEquals(2500L, updatedOn.autoSaveDebounceMs)
+
+        // 3. Verify DebouncedSettingsWriter coalesces a burst of 15 rapid color edits into 1 single DataStore write
+        var diskWriteCount = 0
+        val writer = DebouncedSettingsWriter<DesignCustomization>(
+            scope = this,
+            onFlush = { design ->
+                diskWriteCount += 1
+                prefsRepo.updateDesignCustomization(design)
+            }
+        )
+
+        val rapidHexes = listOf(
+            "#111111", "#222222", "#333333", "#444444", "#555555",
+            "#666666", "#777777", "#888888", "#999999", "#AAAAAA",
+            "#BBBBBB", "#CCCCCC", "#DDDDDD", "#EEEEEE", "#1E40AF"
+        )
+        rapidHexes.forEach { hex ->
+            writer.schedule(
+                DesignCustomization(
+                    primaryHex = hex,
+                    fontOption = PlatformFontOption.LORA,
+                    fontSizeSp = 11
+                ),
+                debounceMs = 150L
+            )
+            delay(15L)
+        }
+        assertTrue("Debounced write should still be pending immediately after burst", writer.isPending.value)
+        assertEquals("Zero disk writes should fire mid-burst", 0, diskWriteCount)
+
+        // Wait past debounce quiet window -> exactly 1 coalesced DataStore write occurs with the final value
+        delay(260L)
+        assertFalse(writer.isPending.value)
+        assertEquals("15 rapid changes must coalesce into 1 single DataStore write", 1, diskWriteCount)
+        assertEquals(15, writer.scheduledCount.value)
+        assertEquals(1, writer.flushedCount.value)
+
+        val persistedAfterDebounce = prefsRepo.getSettingsOnce()
+        assertEquals("#1E40AF", persistedAfterDebounce.design.primaryHex)
+        assertEquals(PlatformFontOption.LORA, persistedAfterDebounce.design.fontOption)
+
+        // 4. Verify cancel() prevents writing discarded drafts
+        writer.schedule(DesignCustomization(primaryHex = "#FF0000"), debounceMs = 150L)
+        writer.cancel()
+        delay(220L)
+        assertEquals("Cancelled draft must not write to DataStore", 1, diskWriteCount)
+        assertEquals("#1E40AF", prefsRepo.getSettingsOnce().design.primaryHex)
     }
 }

@@ -215,6 +215,8 @@ fun EnterpriseStudioScreen(
     onDeleteBoilerplateTemplate: (Long) -> Unit,
     onLaunchProjectFromTemplate: (String, String, Long) -> Unit,
     savedDesign: DesignCustomization,
+    isAutoSavingDesign: Boolean,
+    onUpdateAutoSaveOnChange: (Boolean, Long) -> Unit,
     onPreviewDesign: (DesignCustomization) -> Unit,
     onSaveDesign: (DesignCustomization) -> Unit,
     onDiscardDesign: () -> Unit,
@@ -514,6 +516,10 @@ fun EnterpriseStudioScreen(
                                 savedDesign = savedDesign,
                                 liveDesign = settings.design,
                                 customPresets = settings.customColorPresets,
+                                autoSaveOnChange = settings.autoSaveOnChange,
+                                autoSaveDebounceMs = settings.autoSaveDebounceMs,
+                                isAutoSaving = isAutoSavingDesign,
+                                onUpdateAutoSaveOnChange = onUpdateAutoSaveOnChange,
                                 onPreviewDesign = onPreviewDesign,
                                 onSaveDesign = onSaveDesign,
                                 onDiscardDesign = onDiscardDesign,
@@ -540,6 +546,7 @@ fun EnterpriseStudioScreen(
                                 onSaveLlmConfig = onSaveLlmConfig,
                                 onDiscoverModels = onDiscoverModels,
                                 onUpdateEditorPrefs = onUpdateEditorPrefs,
+                                onUpdateAutoSaveOnChange = onUpdateAutoSaveOnChange,
                                 onRestoreSnapshot = onRestoreSnapshot,
                                 onClearAuditLogs = onClearAuditLogs,
                                 onVerifyCryptoLedger = onVerifyCryptoLedger,
@@ -1111,6 +1118,7 @@ private fun ZeroTrustAndLlmSection(
     onSaveLlmConfig: (LlmProviderType, String, String, String, String) -> Unit,
     onDiscoverModels: () -> Unit,
     onUpdateEditorPrefs: (Int, Boolean, Boolean) -> Unit,
+    onUpdateAutoSaveOnChange: (Boolean, Long) -> Unit,
     onRestoreSnapshot: (Long) -> Unit,
     onClearAuditLogs: () -> Unit,
     onVerifyCryptoLedger: () -> Unit,
@@ -1405,6 +1413,21 @@ private fun ZeroTrustAndLlmSection(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Code Editor Soft Word Wrap", style = MaterialTheme.typography.bodySmall)
                 Switch(checked = settings.wordWrap, onCheckedChange = { onUpdateEditorPrefs(fontSlider.toInt(), it, settings.autoApplyAgentPatches) })
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-save on change (Debounced DataStore)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Coalesces rapid setting edits (${settings.autoSaveDebounceMs}ms delay) to save battery & flash I/O.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.autoSaveOnChange,
+                    onCheckedChange = { onUpdateAutoSaveOnChange(it, settings.autoSaveDebounceMs) },
+                    modifier = Modifier.testTag("settings_auto_save_on_change_switch")
+                )
             }
         }
 

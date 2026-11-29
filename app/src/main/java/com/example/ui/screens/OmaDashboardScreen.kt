@@ -173,6 +173,7 @@ fun OmaDashboardScreen(
     onSaveCustomPreset: (Int, String, DesignCustomization) -> Unit,
     onApplyCustomPreset: (CustomColorPresetSlot) -> Unit,
     onClearCustomPreset: (Int) -> Unit,
+    onUpdateAutoSaveOnChange: (Boolean, Long) -> Unit,
     onNavigateToTarget: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -403,6 +404,7 @@ fun OmaDashboardScreen(
                         onSaveCustomPreset = onSaveCustomPreset,
                         onApplyCustomPreset = onApplyCustomPreset,
                         onClearCustomPreset = onClearCustomPreset,
+                        onUpdateAutoSaveOnChange = onUpdateAutoSaveOnChange,
                         onOpenFullDesignStudio = { onNavigateToTarget("ENTERPRISE") }
                     )
                 }
@@ -1180,6 +1182,7 @@ private fun OmaControlsPane(
     onSaveCustomPreset: (Int, String, DesignCustomization) -> Unit,
     onApplyCustomPreset: (CustomColorPresetSlot) -> Unit,
     onClearCustomPreset: (Int) -> Unit,
+    onUpdateAutoSaveOnChange: (Boolean, Long) -> Unit,
     onOpenFullDesignStudio: () -> Unit
 ) {
     var omaEnabled by remember(settings.omaEnabled) { mutableStateOf(settings.omaEnabled) }
@@ -1398,6 +1401,26 @@ private fun OmaControlsPane(
                     TextButton(onClick = onOpenFullDesignStudio) {
                         Text("Design Studio")
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-save on change", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Debounces local DataStore writes (${settings.autoSaveDebounceMs}ms) to save battery & disk I/O.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoSaveOnChange,
+                        onCheckedChange = { onUpdateAutoSaveOnChange(it, settings.autoSaveDebounceMs) },
+                        modifier = Modifier.testTag("oma_auto_save_on_change_switch")
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
                 CustomColorPresetsGrid(

@@ -141,6 +141,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val savedDesign by viewModel.savedDesign.collectAsStateWithLifecycle()
     val hasUnsavedDesignChanges by viewModel.hasUnsavedDesignChanges.collectAsStateWithLifecycle()
+    val isAutoSavingDesign by viewModel.isAutoSavingDesign.collectAsStateWithLifecycle()
     val webState by viewModel.webServerState.collectAsStateWithLifecycle()
     val editorBuffer by viewModel.editorBuffer.collectAsStateWithLifecycle()
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
@@ -426,6 +427,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onSaveCustomPreset = viewModel::saveCustomColorPreset,
                             onApplyCustomPreset = viewModel::applyCustomColorPreset,
                             onClearCustomPreset = viewModel::clearCustomColorPreset,
+                            onUpdateAutoSaveOnChange = viewModel::updateAutoSaveOnChange,
                             onNavigateToTarget = { target ->
                                 currentDestination = when (target.uppercase()) {
                                     "OPERATOR" -> IdeDestination.OPERATOR
@@ -645,6 +647,8 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                                 currentDestination = IdeDestination.OPERATOR
                             },
                             savedDesign = savedDesign,
+                            isAutoSavingDesign = isAutoSavingDesign,
+                            onUpdateAutoSaveOnChange = viewModel::updateAutoSaveOnChange,
                             onPreviewDesign = viewModel::previewDesignCustomization,
                             onSaveDesign = viewModel::saveDesignCustomization,
                             onDiscardDesign = viewModel::discardDesignDraft,

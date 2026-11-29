@@ -64,6 +64,8 @@ data class SovereignSettings(
     val webhookDeployUrl: String = "",
     val design: DesignCustomization = DesignCustomization(),
     val customColorPresets: List<CustomColorPresetSlot> = CustomColorPresetSlot.emptySlots(),
+    val autoSaveOnChange: Boolean = true,
+    val autoSaveDebounceMs: Long = 800L,
     // Heavy AI Customization & Master System Prompting
     val masterSystemPrompt: String = DEFAULT_MASTER_SYSTEM_PROMPT,
     val temperature: Float = 0.25f,
@@ -162,6 +164,8 @@ class SovereignPreferencesRepository(private val context: Context) {
         val CUSTOM_PRESET_1 = stringPreferencesKey("custom_color_preset_1")
         val CUSTOM_PRESET_2 = stringPreferencesKey("custom_color_preset_2")
         val CUSTOM_PRESET_3 = stringPreferencesKey("custom_color_preset_3")
+        val AUTO_SAVE_ON_CHANGE = booleanPreferencesKey("auto_save_on_change")
+        val AUTO_SAVE_DEBOUNCE_MS = longPreferencesKey("auto_save_debounce_ms")
         // Heavy AI Controls
         val MASTER_SYS_PROMPT = stringPreferencesKey("ai_master_system_prompt")
         val TEMPERATURE = floatPreferencesKey("ai_temperature")
@@ -263,6 +267,8 @@ class SovereignPreferencesRepository(private val context: Context) {
                 fontSizeSp = (prefs[Keys.DESIGN_FONT_SIZE] ?: 11).coerceIn(9, 18)
             ),
             customColorPresets = customPresets,
+            autoSaveOnChange = prefs[Keys.AUTO_SAVE_ON_CHANGE] ?: true,
+            autoSaveDebounceMs = (prefs[Keys.AUTO_SAVE_DEBOUNCE_MS] ?: 800L).coerceIn(250L, 5000L),
             masterSystemPrompt = prefs[Keys.MASTER_SYS_PROMPT] ?: SovereignSettings.DEFAULT_MASTER_SYSTEM_PROMPT,
             temperature = (prefs[Keys.TEMPERATURE] ?: 0.25f).coerceIn(0f, 2f),
             topP = (prefs[Keys.TOP_P] ?: 0.90f).coerceIn(0.05f, 1f),
@@ -462,6 +468,13 @@ class SovereignPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateAutoSaveOnChange(enabled: Boolean, debounceMs: Long) {
+        context.sovereignDataStore.edit {
+            it[Keys.AUTO_SAVE_ON_CHANGE] = enabled
+            it[Keys.AUTO_SAVE_DEBOUNCE_MS] = debounceMs.coerceIn(250L, 5000L)
+        }
+    }
+
     suspend fun saveCustomColorPreset(slotIndex: Int, name: String, design: DesignCustomization) {
         val key = presetKeyForIndex(slotIndex) ?: return
         val normalized = design.copy(
@@ -598,6 +611,8 @@ class SovereignPreferencesRepository(private val context: Context) {
                     if (slot.design != null) it[pKey] = slot.toJsonString() else it.remove(pKey)
                 }
             }
+            it[Keys.AUTO_SAVE_ON_CHANGE] = settings.autoSaveOnChange
+            it[Keys.AUTO_SAVE_DEBOUNCE_MS] = settings.autoSaveDebounceMs.coerceIn(250L, 5000L)
             it[Keys.OMA_ENABLED] = settings.omaEnabled
             it[Keys.OMA_PERSONA_NAME] = settings.omaPersonaName.trim().ifBlank { "OMa" }
             it[Keys.OMA_AUTONOMY_MODE] = settings.omaAutonomyMode.trim().ifBlank { "FULL_AUTONOMOUS" }
@@ -626,6 +641,8 @@ class SovereignPreferencesRepository(private val context: Context) {
             prefs[Keys.FULL_THINKING] = true
             prefs[Keys.AUTO_BACKUP_ENABLED] = true
             prefs[Keys.BACKUP_INTERVAL_HOURS] = 6
+            prefs[Keys.AUTO_SAVE_ON_CHANGE] = true
+            prefs[Keys.AUTO_SAVE_DEBOUNCE_MS] = 800L
             prefs[Keys.AUTO_SETUP_COMPLETE] = true
             prefs[Keys.AUTO_SETUP_AT_MS] = System.currentTimeMillis()
         }

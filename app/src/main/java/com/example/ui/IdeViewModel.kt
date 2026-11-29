@@ -28,6 +28,7 @@ import com.example.data.local.WorkspaceFileEntity
 import com.example.data.local.WorkspaceProjectEntity
 import com.example.data.local.WorkspaceSnapshotEntity
 import com.example.data.local.WorkspaceTaskEntity
+import com.example.data.preferences.DebouncedSettingsWriter
 import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.ReasoningEffortLevel
 import com.example.data.preferences.SovereignPreferencesRepository
@@ -162,6 +163,20 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.Eagerly,
         initialValue = false
     )
+
+    private val designAutoSaveWriter = DebouncedSettingsWriter<DesignCustomization>(
+        scope = viewModelScope,
+        onFlush = { draft -> persistDesignCustomizationInternal(draft, isAutoSave = true) }
+    )
+
+    private data class EditorPrefsDraft(val fontSizeSp: Int, val wordWrap: Boolean, val autoApply: Boolean)
+
+    private val editorPrefsAutoSaveWriter = DebouncedSettingsWriter<EditorPrefsDraft>(
+        scope = viewModelScope,
+        onFlush = { draft -> prefsRepo.updateEditorPrefs(draft.fontSizeSp, draft.wordWrap, draft.autoApply) }
+    )
+
+    val isAutoSavingDesign: StateFlow<Boolean> = designAutoSaveWriter.isPending
 
     private val webServer = EmbeddedWebIdeServer(
         repository = repository,
@@ -1556,45 +1571,80 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         showMessage("Dispatched Issue #${issue.number} to Primary Operator")
     }
 
-    // --- Live Design System & 4 User-Custom Color Preset Slots ---
+    // --- Live Design System, Debounced Auto-Save & 4 User-Custom Color Preset Slots ---
     fun previewDesignCustomization(design: DesignCustomization) {
         _liveDesignDraft.value = design
+        val current = persistedSettings.value
+        if (current.autoSaveOnChange) {
+            designAutoSaveWriter.schedule(design, current.autoSaveDebounceMs)
+        }
     }
 
     fun discardDesignDraft() {
+        designAutoSaveWriter.cancel()
         _liveDesignDraft.value = null
         showMessage("Reverted unsaved color & font changes")
     }
 
+    fun updateAutoSaveOnChange(enabled: Boolean, debounceMs: Long = persistedSettings.value.autoSaveDebounceMs) {
+        val clampedMs = debounceMs.coerceIn(250L, 5000L)
+        viewModelScope.launch {
+            prefsRepo.updateAutoSaveOnChange(enabled, clampedMs)
+            val currentDraft = _liveDesignDraft.value
+            if (enabled && currentDraft != null) {
+                designAutoSaveWriter.schedule(currentDraft, clampedMs)
+            } else if (!enabled) {
+                designAutoSaveWriter.cancel()
+            }
+            val delayLabel = if (clampedMs >= 1000L) "${clampedMs / 1000.0}s" else "${clampedMs}ms"
+            showMessage(
+                if (enabled) "Auto-save on change ON ($delayLabel DataStore debounce)"
+                else "Auto-save on change OFF (manual Save mode)"
+            )
+        }
+    }
+
     fun saveDesignCustomization(design: DesignCustomization) {
+        designAutoSaveWriter.cancel()
         _liveDesignDraft.value = design
         viewModelScope.launch {
-            val normalized = design.copy(
-                primaryHex = DesignCustomization.normalizeHexOrDefault(design.primaryHex, "#E5E7EB"),
-                secondaryHex = DesignCustomization.normalizeHexOrDefault(design.secondaryHex, "#9CA3AF"),
-                canvasHex = DesignCustomization.normalizeHexOrDefault(design.canvasHex, "#0B0D10"),
-                surfaceHex = DesignCustomization.normalizeHexOrDefault(design.surfaceHex, "#14171D"),
-                accentHex = DesignCustomization.normalizeHexOrDefault(design.accentHex, "#D1D5DB"),
-                fontSizeSp = design.fontSizeSp.coerceIn(9, 18)
-            )
-            prefsRepo.updateDesignCustomization(normalized)
-            _liveDesignDraft.value = null
-            repository.recordAgentCommandLog(
-                AgentCommandLogEntity(
-                    accountId = _selectedAccountId.value,
-                    projectId = _selectedProjectId.value ?: 0L,
-                    agentName = "Design Studio",
-                    actionType = "DESIGN_SAVE",
-                    commandInput = "Save Colors & Fonts (${normalized.fontOption.displayName} ${normalized.fontSizeSp}sp)",
-                    target = "${normalized.primaryHex}/${normalized.canvasHex}/${normalized.surfaceHex}",
-                    status = "SUCCESS",
-                    detailSummary = "Persisted 5-color palette, ${normalized.fontOption.displayName} at ${normalized.fontSizeSp}sp, and ${normalized.cornerStyle.displayName} corners.",
-                    auditPayload = normalized.toJsonString(),
-                    durationMs = 1L
-                )
-            )
+            val normalized = persistDesignCustomizationInternal(design, isAutoSave = false)
             showMessage("Saved colors & fonts (${normalized.fontOption.displayName} · ${normalized.fontSizeSp}sp)")
         }
+    }
+
+    private suspend fun persistDesignCustomizationInternal(
+        design: DesignCustomization,
+        isAutoSave: Boolean
+    ): DesignCustomization {
+        val normalized = design.copy(
+            primaryHex = DesignCustomization.normalizeHexOrDefault(design.primaryHex, "#E5E7EB"),
+            secondaryHex = DesignCustomization.normalizeHexOrDefault(design.secondaryHex, "#9CA3AF"),
+            canvasHex = DesignCustomization.normalizeHexOrDefault(design.canvasHex, "#0B0D10"),
+            surfaceHex = DesignCustomization.normalizeHexOrDefault(design.surfaceHex, "#14171D"),
+            accentHex = DesignCustomization.normalizeHexOrDefault(design.accentHex, "#D1D5DB"),
+            fontSizeSp = design.fontSizeSp.coerceIn(9, 18)
+        )
+        prefsRepo.updateDesignCustomization(normalized)
+        // Clear draft only if no newer live edits arrived while the DataStore write was in flight
+        if (_liveDesignDraft.value == design || _liveDesignDraft.value == normalized) {
+            _liveDesignDraft.value = null
+        }
+        repository.recordAgentCommandLog(
+            AgentCommandLogEntity(
+                accountId = _selectedAccountId.value,
+                projectId = _selectedProjectId.value ?: 0L,
+                agentName = "Design Studio",
+                actionType = if (isAutoSave) "DESIGN_AUTOSAVE" else "DESIGN_SAVE",
+                commandInput = "${if (isAutoSave) "Debounced Auto-Save" else "Save"} Colors & Fonts (${normalized.fontOption.displayName} ${normalized.fontSizeSp}sp)",
+                target = "${normalized.primaryHex}/${normalized.canvasHex}/${normalized.surfaceHex}",
+                status = "SUCCESS",
+                detailSummary = "Persisted 5-color palette, ${normalized.fontOption.displayName} at ${normalized.fontSizeSp}sp, and ${normalized.cornerStyle.displayName} corners.",
+                auditPayload = normalized.toJsonString(),
+                durationMs = 1L
+            )
+        )
+        return normalized
     }
 
     fun updateDesignCustomization(design: DesignCustomization) {
@@ -1603,6 +1653,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCustomColorPreset(slotIndex: Int, name: String, design: DesignCustomization) {
         if (slotIndex !in 0 until DesignCustomization.CUSTOM_PRESET_SLOT_COUNT) return
+        designAutoSaveWriter.cancel()
         val normalized = design.copy(
             primaryHex = DesignCustomization.normalizeHexOrDefault(design.primaryHex, "#E5E7EB"),
             secondaryHex = DesignCustomization.normalizeHexOrDefault(design.secondaryHex, "#9CA3AF"),
@@ -1616,7 +1667,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.saveCustomColorPreset(slotIndex, cleanName, normalized)
             prefsRepo.updateDesignCustomization(normalized)
-            _liveDesignDraft.value = null
+            if (_liveDesignDraft.value == normalized) {
+                _liveDesignDraft.value = null
+            }
             repository.recordAgentCommandLog(
                 AgentCommandLogEntity(
                     accountId = _selectedAccountId.value,
@@ -1782,7 +1835,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateEditorPreferences(fontSizeSp: Int, wordWrap: Boolean, autoApply: Boolean) {
-        viewModelScope.launch { prefsRepo.updateEditorPrefs(fontSizeSp, wordWrap, autoApply) }
+        val current = persistedSettings.value
+        if (current.autoSaveOnChange) {
+            editorPrefsAutoSaveWriter.schedule(
+                EditorPrefsDraft(fontSizeSp, wordWrap, autoApply),
+                current.autoSaveDebounceMs
+            )
+        } else {
+            editorPrefsAutoSaveWriter.cancel()
+            viewModelScope.launch { prefsRepo.updateEditorPrefs(fontSizeSp, wordWrap, autoApply) }
+        }
     }
 
     fun discoverLocalModels() {
@@ -2413,6 +2475,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     output = "Aegis Sovereign Sandbox Shell initialized (clean production slate). Zero-Trust Air-Gap active."
                 )
             )
+            designAutoSaveWriter.cancel()
+            editorPrefsAutoSaveWriter.cancel()
             prefsRepo.resetToCleanProductionDefaults(preserveBackupEmail = true)
             _liveDesignDraft.value = null
             val cleanAccountId = repository.factoryResetToCleanProductionSlate()
@@ -2783,6 +2847,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 rebuildPreviewBundle(repository.getFilesOnce(activeProjectId))
             }
         }
+        designAutoSaveWriter.cancel()
+        editorPrefsAutoSaveWriter.flushNow()
         val latestEffectiveSettings = persistedSettings.value.let { base ->
             val draft = _liveDesignDraft.value
             if (draft != null) base.copy(design = draft) else base
