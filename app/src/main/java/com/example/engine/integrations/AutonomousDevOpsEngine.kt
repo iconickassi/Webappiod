@@ -233,6 +233,13 @@ class AutonomousDevOpsEngine(
         return repository.saveFile(projectId, ".github/workflows/aegis-ci.yml", yaml, actor = "FORGE_DEVOPS")
     }
 
+    suspend fun generateAndroidApkWorkflowForProject(projectId: Long, branchOverride: String? = null): WorkspaceFileEntity? {
+        val project = repository.getProjectById(projectId) ?: return null
+        val branch = branchOverride?.trim()?.ifBlank { null } ?: project.githubBranch.ifBlank { "main" }
+        val yaml = buildAndroidApkAutoBuildWorkflowYaml(project.name, branch)
+        return repository.saveFile(projectId, APK_WORKFLOW_PATH, yaml, actor = "FORGE_DEVOPS")
+    }
+
     private suspend fun executeRunStages(
         run: AutonomousOpsRunEntity,
         policy: AiOpsPolicyEntity,
@@ -615,6 +622,70 @@ $checkStep
     }
 
     companion object {
+        const val APK_WORKFLOW_PATH = ".github/workflows/build-android-apk.yml"
+
+        fun buildAndroidApkAutoBuildWorkflowYaml(
+            projectName: String,
+            defaultBranch: String = "main"
+        ): String {
+            val cleanBranch = defaultBranch.trim().ifBlank { "main" }
+            val artifactSlug = projectName.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "android-app" }
+            return """
+name: Build Android APK ($projectName)
+
+on:
+  push:
+    branches: [ "$cleanBranch" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.1.0'
+
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkey -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Assemble Debug APK
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:assembleDebug --no-daemon
+          else
+            gradle :app:assembleDebug --no-daemon
+          fi
+
+      - name: Upload Ready-to-Install Phone APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: $artifactSlug-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 30
+            """.trimIndent() + "\n"
+        }
+
         fun serializeStages(stages: List<OpsStageRecord>): String {
             val arr = JSONArray()
             stages.forEach { s ->

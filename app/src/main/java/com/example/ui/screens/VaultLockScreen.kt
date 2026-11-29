@@ -59,14 +59,25 @@ fun VaultLockScreen(
     operatorName: String,
     authError: String?,
     lockoutUntilMs: Long,
-    canUseDeviceCredential: Boolean,
+    hasPassphraseConfigured: Boolean,
+    canUseBiometricPrompt: Boolean,
+    biometricStatusLabel: String,
+    autoTriggerBiometric: Boolean,
     onUnlockWithPassphrase: (String) -> Unit,
-    onRequestDeviceCredentialUnlock: () -> Unit,
+    onRequestBiometricUnlock: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var passphrase by remember { mutableStateOf("") }
     var showPassphrase by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var didAutoPrompt by remember { mutableStateOf(false) }
+
+    LaunchedEffect(canUseBiometricPrompt, autoTriggerBiometric) {
+        if (canUseBiometricPrompt && autoTriggerBiometric && !didAutoPrompt) {
+            didAutoPrompt = true
+            onRequestBiometricUnlock()
+        }
+    }
 
     LaunchedEffect(lockoutUntilMs) {
         while (System.currentTimeMillis() < lockoutUntilMs) {
@@ -105,7 +116,7 @@ fun VaultLockScreen(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Default.Shield,
+                            imageVector = if (canUseBiometricPrompt) Icons.Default.Fingerprint else Icons.Default.Shield,
                             contentDescription = "Sovereign Vault Sealed",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(32.dp)
@@ -114,7 +125,7 @@ fun VaultLockScreen(
                 }
 
                 Text(
-                    text = "Aegis Sovereign Vault",
+                    text = "Aegis Zero-Trust Vault",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -128,12 +139,12 @@ fun VaultLockScreen(
                 )
 
                 StatusBeaconPill(
-                    label = "ZERO-TRUST · LOCAL PBKDF2-SHA256",
+                    label = if (canUseBiometricPrompt) "BIOMETRICPROMPT · $biometricStatusLabel" else "ZERO-TRUST · LOCAL PBKDF2-SHA256",
                     accentColor = SovereignEmerald
                 )
 
                 Text(
-                    text = "Workspaces, encrypted Git provider tokens, AI thinking traces, and your cryptographic audit ledger are sealed on-device.",
+                    text = "Workspaces, autonomous agents, encrypted Git tokens, and your SHA-256 audit ledger require hardware-verified Samsung authentication.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -141,34 +152,88 @@ fun VaultLockScreen(
 
                 Spacer(Modifier.height(4.dp))
 
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Vault Passphrase") },
-                    singleLine = true,
-                    enabled = !isLockedOut,
-                    visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPassphrase = !showPassphrase }) {
-                            Icon(
-                                imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
-                            )
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (passphrase.isNotBlank() && !isLockedOut) {
-                                onUnlockWithPassphrase(passphrase)
-                                passphrase = ""
+                if (canUseBiometricPrompt) {
+                    Button(
+                        onClick = onRequestBiometricUnlock,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("vault_biometric_prompt_button")
+                    ) {
+                        Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text("Unlock with Samsung Biometrics / PIN")
+                    }
+                }
+
+                if (hasPassphraseConfigured) {
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Vault Passphrase") },
+                        singleLine = true,
+                        enabled = !isLockedOut,
+                        visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                Icon(
+                                    imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                )
                             }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (passphrase.isNotBlank() && !isLockedOut) {
+                                    onUnlockWithPassphrase(passphrase)
+                                    passphrase = ""
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_passphrase_input")
+                    )
+
+                    if (canUseBiometricPrompt) {
+                        OutlinedButton(
+                            onClick = {
+                                if (passphrase.isNotBlank()) {
+                                    onUnlockWithPassphrase(passphrase)
+                                    passphrase = ""
+                                }
+                            },
+                            enabled = passphrase.isNotBlank() && !isLockedOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("vault_unlock_button")
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text("Unlock with Vault Passphrase")
                         }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("vault_passphrase_input")
-                )
+                    } else {
+                        Button(
+                            onClick = {
+                                if (passphrase.isNotBlank()) {
+                                    onUnlockWithPassphrase(passphrase)
+                                    passphrase = ""
+                                }
+                            },
+                            enabled = passphrase.isNotBlank() && !isLockedOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("vault_unlock_button")
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text("Unlock Sovereign Vault")
+                        }
+                    }
+                }
 
                 if (authError != null || isLockedOut) {
                     Surface(
@@ -187,38 +252,6 @@ fun VaultLockScreen(
                     }
                 }
 
-                Button(
-                    onClick = {
-                        if (passphrase.isNotBlank()) {
-                            onUnlockWithPassphrase(passphrase)
-                            passphrase = ""
-                        }
-                    },
-                    enabled = passphrase.isNotBlank() && !isLockedOut,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("vault_unlock_button")
-                ) {
-                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text("Unlock Sovereign Vault")
-                }
-
-                if (canUseDeviceCredential) {
-                    OutlinedButton(
-                        onClick = onRequestDeviceCredentialUnlock,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("vault_device_credential_button")
-                    ) {
-                        Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(8.dp))
-                        Text("Unlock with Samsung Biometrics / PIN")
-                    }
-                }
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -228,7 +261,7 @@ fun VaultLockScreen(
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = "0 Cloud Auth · Hardware Keystore AES-256-GCM",
+                        text = "0 Cloud Auth · Android BiometricPrompt + Hardware Keystore",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontFamily = JetBrainsMonoFontFamily

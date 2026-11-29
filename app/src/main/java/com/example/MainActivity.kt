@@ -1,21 +1,19 @@
 package com.example
 
 import android.Manifest
-import android.app.Activity
-import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -72,11 +70,14 @@ import com.example.ui.screens.OperatorScreen
 import com.example.ui.screens.VaultLockScreen
 import com.example.ui.screens.WebBridgeScreen
 import com.example.ui.screens.WorkspaceScreen
+import com.example.engine.integrations.AutonomousDevOpsEngine
+import com.example.engine.security.SovereignBiometricManager
 import com.example.engine.telemetry.SovereignNotificationManager
+import com.example.ui.components.GitHubApkWorkflowPromptDialog
 import com.example.ui.theme.AegisIdeTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val pendingNotificationRoute = MutableStateFlow<Pair<String, Long>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -186,8 +187,47 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val isOmaBusy by viewModel.isOmaBusy.collectAsStateWithLifecycle()
     val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val omaPendingNavigation by viewModel.omaPendingNavigation.collectAsStateWithLifecycle()
+    val systemResources by viewModel.systemResources.collectAsStateWithLifecycle()
+    val isResourceMonitorPaused by viewModel.isResourceMonitorPaused.collectAsStateWithLifecycle()
+    val pendingApkWorkflowPrompt by viewModel.pendingApkWorkflowPrompt.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val fragmentActivity = context as? FragmentActivity
     val lifecycleOwner = LocalLifecycleOwner.current
+    val biometricReport = remember(context) { SovereignBiometricManager.checkAvailability(context) }
+
+    val activeAutonomousWorkers = (if (isOmaBusy) 1 else 0) +
+        (if (isOperatorBusy) 1 else 0) +
+        (if (isOpsBusy) 1 else 0) +
+        (if (isScanningGgufFolder) 1 else 0) +
+        (if (isBackupBusy) 1 else 0)
+
+    fun runWithSensitiveBiometricGate(
+        actionLabel: String,
+        subtitle: String,
+        onAuthorized: () -> Unit
+    ) {
+        if (settings.biometricGateSensitiveSettings && biometricReport.state.canAuthenticate && fragmentActivity != null) {
+            SovereignBiometricManager.authenticate(
+                activity = fragmentActivity,
+                title = "Zero-Trust Verification Required",
+                subtitle = subtitle,
+                description = "Verify your Samsung fingerprint, face, or device PIN to authorize: $actionLabel",
+                onSuccess = {
+                    viewModel.recordBiometricAudit(actionLabel, "ALLOW", "BiometricPrompt verified $actionLabel")
+                    onAuthorized()
+                },
+                onError = { err ->
+                    viewModel.recordBiometricAudit(actionLabel, "DENY", err)
+                    viewModel.showMessage("Biometric verification blocked: $err")
+                },
+                onCancelled = {
+                    viewModel.showMessage("Cancelled: $actionLabel requires biometric confirmation")
+                }
+            )
+        } else {
+            onAuthorized()
+        }
+    }
 
     var currentDestination by rememberSaveable { mutableStateOf(IdeDestination.OMA) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -207,11 +247,16 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     }
 
     // Auto-save dirty workspace/settings & auto-lock Sovereign Vault when app moves to background
-    DisposableEffect(lifecycleOwner, settings.vaultLockEnabled, settings.vaultAutoLockOnBackground) {
+    DisposableEffect(
+        lifecycleOwner,
+        settings.vaultLockEnabled,
+        settings.biometricGateAppEntry,
+        settings.vaultAutoLockOnBackground
+    ) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 viewModel.autoSaveOnBackground()
-                if (settings.vaultLockEnabled && settings.vaultAutoLockOnBackground) {
+                if ((settings.vaultLockEnabled || settings.biometricGateAppEntry) && settings.vaultAutoLockOnBackground) {
                     viewModel.lockVaultNow()
                 }
             }
@@ -220,35 +265,40 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Samsung / Android device PIN & Biometrics unlock launcher (zero extra permissions)
-    val keyguardManager = remember(context) {
-        context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-    }
-    val deviceCredentialLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.unlockVaultWithDeviceCredential()
-        }
-    }
-
-    val requiresVaultUnlock = settings.vaultLockEnabled && settings.vaultPassphraseHash.isNotBlank() && !isVaultUnlocked
+    val hasPassphraseGate = settings.vaultLockEnabled && settings.vaultPassphraseHash.isNotBlank()
+    val hasBiometricGate = settings.biometricGateAppEntry && biometricReport.state.canAuthenticate
+    val requiresVaultUnlock = (hasPassphraseGate || hasBiometricGate) && !isVaultUnlocked
     if (requiresVaultUnlock) {
-        val canUseDeviceCred = settings.vaultDeviceCredentialEnabled && (keyguardManager?.isDeviceSecure == true)
+        val canUseBiometricPrompt = (settings.biometricGateAppEntry || settings.vaultDeviceCredentialEnabled) &&
+            biometricReport.state.canAuthenticate && fragmentActivity != null
         VaultLockScreen(
             operatorName = settings.vaultOperatorName,
             authError = vaultAuthError,
             lockoutUntilMs = vaultLockoutUntilMs,
-            canUseDeviceCredential = canUseDeviceCred,
+            hasPassphraseConfigured = hasPassphraseGate,
+            canUseBiometricPrompt = canUseBiometricPrompt,
+            biometricStatusLabel = biometricReport.state.label,
+            autoTriggerBiometric = settings.biometricGateAppEntry && canUseBiometricPrompt,
             onUnlockWithPassphrase = viewModel::unlockVaultWithPassphrase,
-            onRequestDeviceCredentialUnlock = {
-                @Suppress("DEPRECATION")
-                val intent = keyguardManager?.createConfirmDeviceCredentialIntent(
-                    "Unlock Aegis Sovereign Vault",
-                    "Verify your Samsung device credentials to access workspaces and encrypted tokens."
-                )
-                if (intent != null) {
-                    deviceCredentialLauncher.launch(intent)
+            onRequestBiometricUnlock = {
+                val act = fragmentActivity
+                if (act != null) {
+                    SovereignBiometricManager.authenticate(
+                        activity = act,
+                        title = "Unlock Aegis Sovereign IDE",
+                        subtitle = "Zero-Trust App Entry Authentication",
+                        description = "Verify your Samsung fingerprint, face, or device PIN to unlock local workspaces and encrypted credentials.",
+                        onSuccess = {
+                            viewModel.unlockVaultWithBiometrics()
+                        },
+                        onError = { err ->
+                            viewModel.recordBiometricAudit("APP_ENTRY_UNLOCK", "DENY", err)
+                            viewModel.showMessage("Biometric unlock failed: $err")
+                        },
+                        onCancelled = {
+                            // User can retry via button or enter passphrase if configured
+                        }
+                    )
                 }
             }
         )
@@ -403,6 +453,10 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             isPlatformSaving = isPlatformSaving,
                             hasUnsavedChanges = editorBuffer.isDirty || hasUnsavedDesignChanges,
                             hasNotificationPermission = hasNotificationPermission,
+                            systemResources = systemResources,
+                            isResourceMonitorPaused = isResourceMonitorPaused,
+                            activeAutonomousWorkers = activeAutonomousWorkers,
+                            onToggleResourceMonitorPaused = viewModel::toggleResourceMonitorPaused,
                             onSendCommand = viewModel::sendOmaCommand,
                             onClearChat = viewModel::clearOmaChat,
                             onSavePlatformWide = { viewModel.savePlatformWide("OMA_DASHBOARD_SAVE") },
@@ -628,16 +682,37 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                                 }
                             },
                             onClearAiTraces = viewModel::clearAiTraces,
-                            onSaveGitHubAccount = viewModel::upsertGitHubAccount,
-                            onDeleteGitHubAccount = viewModel::deleteGitHubAccount,
+                            onSaveGitHubAccount = { account ->
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "SAVE_GIT_CREDENTIAL",
+                                    subtitle = "Modify Encrypted Git Account"
+                                ) {
+                                    viewModel.upsertGitHubAccount(account)
+                                }
+                            },
+                            onDeleteGitHubAccount = { accountId ->
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "DELETE_GIT_CREDENTIAL",
+                                    subtitle = "Remove Stored Git Account"
+                                ) {
+                                    viewModel.deleteGitHubAccount(accountId)
+                                }
+                            },
                             onVerifyGitHubAccount = viewModel::verifyGitHubAccount,
                             onAssignGitHubAccountToProject = viewModel::assignGitHubAccountToActiveProject,
                             onAssignGitHubAccountForProject = viewModel::assignGitHubAccountToProject,
-                            onReEncryptAllTokens = viewModel::reEncryptAllStoredTokens,
+                            onReEncryptAllTokens = {
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "RESEAL_ALL_TOKENS",
+                                    subtitle = "Re-Seal All Encrypted Credentials"
+                                ) {
+                                    viewModel.reEncryptAllStoredTokens()
+                                }
+                            },
                             onSaveGithubConfig = viewModel::saveGithubConfig,
                             onVerifyGithub = viewModel::verifyGitHubConnection,
                             onPullGithub = viewModel::pullFromGitHub,
-                            onPushGithub = viewModel::pushToGitHub,
+                            onPushGithub = viewModel::requestPushToGitHubWithApkPrompt,
                             onTriggerWebhook = viewModel::saveAndTriggerWebhook,
                             onSaveBoilerplateTemplate = viewModel::saveBoilerplateTemplate,
                             onCaptureActiveProjectAsTemplate = viewModel::saveActiveProjectAsBoilerplateTemplate,
@@ -655,7 +730,18 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onSaveCustomPreset = viewModel::saveCustomColorPreset,
                             onApplyCustomPreset = viewModel::applyCustomColorPreset,
                             onClearCustomPreset = viewModel::clearCustomColorPreset,
-                            onSetAirGap = viewModel::setAirGapEnforced,
+                            onSetAirGap = { enabled ->
+                                if (!enabled) {
+                                    runWithSensitiveBiometricGate(
+                                        actionLabel = "DISABLE_AIR_GAP",
+                                        subtitle = "Disable Master Air-Gap Egress Lock"
+                                    ) {
+                                        viewModel.setAirGapEnforced(false)
+                                    }
+                                } else {
+                                    viewModel.setAirGapEnforced(true)
+                                }
+                            },
                             onSetAllowLanLlm = viewModel::setAllowLanLlm,
                             onSaveLlmConfig = viewModel::saveLlmConfig,
                             onDiscoverModels = viewModel::discoverLocalModels,
@@ -677,23 +763,105 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                                 ledgerArchiveZipLauncher.launch("aegis_crypto_ledger_pruned_${System.currentTimeMillis()}.zip")
                             },
                             onArchiveAndWipeLedger = { clearSec, clearTraces ->
-                                viewModel.prepareLedgerArchiveAction(
-                                    mode = "ARCHIVE_AND_WIPE",
-                                    clearSecurityLogs = clearSec,
-                                    clearAiTraces = clearTraces
-                                )
-                                ledgerArchiveZipLauncher.launch("aegis_crypto_ledger_prewipe_${System.currentTimeMillis()}.zip")
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "ARCHIVE_AND_WIPE_LEDGER",
+                                    subtitle = "Archive & Secure Wipe Audit Ledger"
+                                ) {
+                                    viewModel.prepareLedgerArchiveAction(
+                                        mode = "ARCHIVE_AND_WIPE",
+                                        clearSecurityLogs = clearSec,
+                                        clearAiTraces = clearTraces
+                                    )
+                                    ledgerArchiveZipLauncher.launch("aegis_crypto_ledger_prewipe_${System.currentTimeMillis()}.zip")
+                                }
                             },
-                            onDirectWipeLedger = viewModel::secureWipeCryptoLedgerDirect,
-                            onSetupVaultPassphrase = viewModel::setupOrUpdateVaultPassphrase,
-                            onUpdateVaultLockPolicy = viewModel::updateVaultLockPolicy,
+                            onDirectWipeLedger = { clearSec, clearTraces ->
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "DIRECT_WIPE_LEDGER",
+                                    subtitle = "Secure Wipe Cryptographic Audit Ledger"
+                                ) {
+                                    viewModel.secureWipeCryptoLedgerDirect(clearSec, clearTraces)
+                                }
+                            },
+                            onSetupVaultPassphrase = { opName, pass, lockEnabled ->
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "UPDATE_VAULT_PASSPHRASE",
+                                    subtitle = "Seal Vault Passphrase"
+                                ) {
+                                    viewModel.setupOrUpdateVaultPassphrase(opName, pass, lockEnabled)
+                                }
+                            },
+                            onUpdateVaultLockPolicy = { lockEnabled, autoLock, devCred ->
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "UPDATE_VAULT_POLICY",
+                                    subtitle = "Change Vault Security Policy"
+                                ) {
+                                    viewModel.updateVaultLockPolicy(lockEnabled, autoLock, devCred)
+                                }
+                            },
                             onLockVaultNow = viewModel::lockVaultNow,
-                            onFactoryResetToProduction = viewModel::factoryResetToCleanProductionSlate
+                            biometricReport = biometricReport,
+                            hasApkWorkflowInActiveProject = files.any { it.relativePath == AutonomousDevOpsEngine.APK_WORKFLOW_PATH },
+                            onUpdateBiometricGatePolicy = { gateEntry, gateSensitive ->
+                                val disablingGate = (settings.biometricGateAppEntry && !gateEntry) ||
+                                    (settings.biometricGateSensitiveSettings && !gateSensitive)
+                                if (disablingGate) {
+                                    runWithSensitiveBiometricGate(
+                                        actionLabel = "UPDATE_BIOMETRIC_POLICY",
+                                        subtitle = "Modify Biometric Protection Policy"
+                                    ) {
+                                        viewModel.updateBiometricGatePolicy(gateEntry, gateSensitive)
+                                    }
+                                } else {
+                                    viewModel.updateBiometricGatePolicy(gateEntry, gateSensitive)
+                                }
+                            },
+                            onTestBiometricPrompt = {
+                                val act = fragmentActivity
+                                if (act != null) {
+                                    SovereignBiometricManager.authenticate(
+                                        activity = act,
+                                        title = "BiometricPrompt Self-Check",
+                                        subtitle = "Samsung Hardware Biometric Verification",
+                                        description = "Confirm your fingerprint, face, or device PIN to verify Zero-Trust biometric readiness.",
+                                        onSuccess = {
+                                            viewModel.recordBiometricAudit("SELF_TEST", "ALLOW", "BiometricPrompt hardware verification succeeded")
+                                            viewModel.showMessage("BiometricPrompt verified successfully — Zero-Trust gate is armed")
+                                        },
+                                        onError = { err ->
+                                            viewModel.recordBiometricAudit("SELF_TEST", "DENY", err)
+                                            viewModel.showMessage("Biometric verification error: $err")
+                                        },
+                                        onCancelled = {
+                                            viewModel.showMessage("Biometric self-check cancelled")
+                                        }
+                                    )
+                                }
+                            },
+                            onPromptApkWorkflow = viewModel::promptApkWorkflowManuallyForActiveProject,
+                            onRemoveApkWorkflow = viewModel::removeApkWorkflowFromActiveProject,
+                            onFactoryResetToProduction = {
+                                runWithSensitiveBiometricGate(
+                                    actionLabel = "FACTORY_RESET_PRODUCTION",
+                                    subtitle = "Reset Workspace to Clean Production Slate"
+                                ) {
+                                    viewModel.factoryResetToCleanProductionSlate()
+                                }
+                            }
                         )
                     }
                 }
             }
         }
+    }
+
+    pendingApkWorkflowPrompt?.let { prompt ->
+        GitHubApkWorkflowPromptDialog(
+            prompt = prompt,
+            onAddWorkflow = { viewModel.resolveApkWorkflowPrompt("ADD") },
+            onDeclineForProject = { viewModel.resolveApkWorkflowPrompt("DECLINE") },
+            onSkipThisTime = { viewModel.resolveApkWorkflowPrompt("SKIP") }
+        )
     }
 }
 

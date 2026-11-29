@@ -70,9 +70,12 @@ import com.example.engine.integrations.GitHubWorkflowRunInfo
 import com.example.engine.integrations.OpsPipelinePlaybook
 import com.example.engine.integrations.ParsedOpsRun
 import com.example.engine.integrations.PlatformDispatchResult
+import com.example.engine.security.SovereignBiometricManager
 import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
 import com.example.engine.telemetry.SovereignNotificationManager
+import com.example.engine.telemetry.SystemResourceMonitor
+import com.example.engine.telemetry.SystemResourceSnapshot
 import com.example.engine.telemetry.TraceBackupExportManager
 import com.example.engine.web.EmbeddedWebIdeServer
 import com.example.engine.web.WebServerState
@@ -113,6 +116,15 @@ data class EditorBufferState(
     val redoStack: List<String> = emptyList()
 )
 
+data class PendingApkWorkflowPrompt(
+    val projectId: Long,
+    val projectName: String,
+    val targetRepo: String = "",
+    val branch: String = "main",
+    val commitMessage: String = "",
+    val isPushFlow: Boolean = false
+)
+
 class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = SovereignIdeDatabase.getInstance(application)
@@ -130,6 +142,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val runtimeAssetManager = LocalRuntimeAssetManager(application, repository)
     private val traceBackupManager = TraceBackupExportManager(application, repository)
     private val notificationManager = SovereignNotificationManager(application, repository)
+    private val systemResourceMonitor = SystemResourceMonitor(application)
     private val omaEngine = OperationsManagerEngine(repository, notificationManager)
 
     private val persistedSettings: StateFlow<SovereignSettings> = prefsRepo.settingsFlow.stateIn(
@@ -469,12 +482,39 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastPlatformSaveReport = MutableStateFlow<PlatformSaveReport?>(null)
     val lastPlatformSaveReport: StateFlow<PlatformSaveReport?> = _lastPlatformSaveReport.asStateFlow()
 
+    private val _isResourceMonitorPaused = MutableStateFlow(false)
+    val isResourceMonitorPaused: StateFlow<Boolean> = _isResourceMonitorPaused.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val systemResources: StateFlow<SystemResourceSnapshot> = _isResourceMonitorPaused
+        .flatMapLatest { paused ->
+            if (paused) {
+                flowOf(systemResourceMonitor.sampleNow(activeAgentsCount = countActiveAutonomousWorkers()))
+            } else {
+                systemResourceMonitor.observe(
+                    intervalMs = 2000L,
+                    activeAgentsProvider = { countActiveAutonomousWorkers() }
+                )
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(3000),
+            initialValue = SystemResourceSnapshot()
+        )
+
+    private val _pendingApkWorkflowPrompt = MutableStateFlow<PendingApkWorkflowPrompt?>(null)
+    val pendingApkWorkflowPrompt: StateFlow<PendingApkWorkflowPrompt?> = _pendingApkWorkflowPrompt.asStateFlow()
+
     init {
         viewModelScope.launch {
             val defaultAccountId = repository.ensureEnterpriseSeedData()
             val allAccounts = repository.getAccountsOnce()
             val savedSettings = prefsRepo.getSettingsOnce()
-            if (savedSettings.vaultLockEnabled && savedSettings.vaultPassphraseHash.isNotBlank()) {
+            val canBiometric = SovereignBiometricManager.checkAvailability(getApplication()).state.canAuthenticate
+            val needsPassphraseLock = savedSettings.vaultLockEnabled && savedSettings.vaultPassphraseHash.isNotBlank()
+            val needsBiometricEntryLock = savedSettings.biometricGateAppEntry && canBiometric
+            if (needsPassphraseLock || needsBiometricEntryLock) {
                 _isVaultUnlocked.value = false
             }
             val activeAcc = if (allAccounts.any { it.id == savedSettings.activeAccountId }) savedSettings.activeAccountId else defaultAccountId
@@ -962,6 +1002,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             )
             selectProject(id)
             showMessage("Provisioned containerized workspace '$name' ($category · $containerProfile)")
+            if (templateType.equals("KOTLIN_ANDROID", ignoreCase = true) || category.equals("MOBILE_ANDROID", ignoreCase = true)) {
+                _pendingApkWorkflowPrompt.value = PendingApkWorkflowPrompt(
+                    projectId = id,
+                    projectName = name.trim(),
+                    branch = "main",
+                    isPushFlow = false
+                )
+            }
         }
     }
 
@@ -2435,9 +2483,64 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateBiometricGatePolicy(gateAppEntry: Boolean, gateSensitiveSettings: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.updateBiometricGatePolicy(gateAppEntry, gateSensitiveSettings)
+            repository.appendCryptoAudit(
+                eventType = "BIOMETRIC_GATE",
+                actor = settings.value.vaultOperatorName,
+                target = "biometric_policy",
+                verdict = "ALLOW",
+                payloadSummary = "Updated Android BiometricPrompt policy (appEntry=$gateAppEntry, sensitiveSettings=$gateSensitiveSettings)",
+                accountId = _selectedAccountId.value
+            )
+            showMessage(
+                buildString {
+                    append("BiometricPrompt policy saved: ")
+                    append(if (gateAppEntry) "App Entry ON" else "App Entry OFF")
+                    append(" · ")
+                    append(if (gateSensitiveSettings) "Sensitive Settings ON" else "Sensitive Settings OFF")
+                }
+            )
+        }
+    }
+
+    fun recordBiometricAudit(actionLabel: String, verdict: String, detail: String) {
+        viewModelScope.launch {
+            repository.appendCryptoAudit(
+                eventType = "BIOMETRIC_GATE",
+                actor = settings.value.vaultOperatorName,
+                target = actionLabel.take(64),
+                verdict = verdict,
+                payloadSummary = detail.take(260),
+                accountId = _selectedAccountId.value
+            )
+        }
+    }
+
+    fun unlockVaultWithBiometrics() {
+        vaultFailedAttempts = 0
+        _vaultLockoutUntilMs.value = 0L
+        _vaultAuthError.value = null
+        _isVaultUnlocked.value = true
+        viewModelScope.launch {
+            repository.appendCryptoAudit(
+                eventType = "BIOMETRIC_GATE",
+                actor = settings.value.vaultOperatorName,
+                target = "app_entry_biometric_unlock",
+                verdict = "ALLOW",
+                payloadSummary = "Unlocked Aegis Zero-Trust Vault via Android BiometricPrompt",
+                accountId = _selectedAccountId.value
+            )
+        }
+    }
+
     fun lockVaultNow() {
         val s = settings.value
-        if (!s.vaultLockEnabled || s.vaultPassphraseHash.isBlank()) return
+        val hasPassphraseGate = s.vaultLockEnabled && s.vaultPassphraseHash.isNotBlank()
+        val hasBiometricGate = s.biometricGateAppEntry &&
+            SovereignBiometricManager.checkAvailability(getApplication()).state.canAuthenticate
+        if (!hasPassphraseGate && !hasBiometricGate) return
         _isVaultUnlocked.value = false
         _vaultAuthError.value = null
         viewModelScope.launch {
@@ -2446,9 +2549,98 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 actor = s.vaultOperatorName,
                 target = "vault_lock",
                 verdict = "INFO",
-                payloadSummary = "Sovereign Vault session locked",
+                payloadSummary = "Sovereign Vault session locked (biometricEntry=$hasBiometricGate, passphrase=$hasPassphraseGate)",
                 accountId = _selectedAccountId.value
             )
+        }
+    }
+
+    // --- Real-Time Resource Monitor & Opt-In GitHub Actions APK Auto-Build Prompt ---
+    fun toggleResourceMonitorPaused() {
+        _isResourceMonitorPaused.update { !it }
+    }
+
+    private fun countActiveAutonomousWorkers(): Int {
+        var count = 0
+        if (_isOmaBusy.value) count += 1
+        if (_isOperatorBusy.value) count += 1
+        if (_isOpsBusy.value) count += 1
+        if (_isScanningGgufFolder.value) count += 1
+        if (_isBackupBusy.value) count += 1
+        return count
+    }
+
+    fun requestPushToGitHubWithApkPrompt(ownerRepo: String, branch: String, commitMsg: String) {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            val project = repository.getProjectById(projectId) ?: return@launch
+            val files = repository.getFilesOnce(projectId)
+            val alreadyHasWorkflow = files.any { it.relativePath == AutonomousDevOpsEngine.APK_WORKFLOW_PATH }
+            val priorDecision = settings.value.projectApkWorkflowChoices[projectId]
+
+            if (!alreadyHasWorkflow && priorDecision.isNullOrBlank()) {
+                _pendingApkWorkflowPrompt.value = PendingApkWorkflowPrompt(
+                    projectId = projectId,
+                    projectName = project.name,
+                    targetRepo = ownerRepo.trim(),
+                    branch = branch.trim().ifBlank { "main" },
+                    commitMessage = commitMsg.trim(),
+                    isPushFlow = true
+                )
+            } else {
+                pushToGitHub(ownerRepo, branch, commitMsg)
+            }
+        }
+    }
+
+    fun promptApkWorkflowManuallyForActiveProject() {
+        val projectId = _selectedProjectId.value ?: return
+        val project = projects.value.find { it.id == projectId } ?: return
+        _pendingApkWorkflowPrompt.value = PendingApkWorkflowPrompt(
+            projectId = projectId,
+            projectName = project.name,
+            targetRepo = project.githubRepo,
+            branch = project.githubBranch.ifBlank { "main" },
+            isPushFlow = false
+        )
+    }
+
+    fun resolveApkWorkflowPrompt(decision: String) {
+        val prompt = _pendingApkWorkflowPrompt.value ?: return
+        _pendingApkWorkflowPrompt.value = null
+        viewModelScope.launch {
+            when (decision) {
+                "ADD" -> {
+                    devOpsEngine.generateAndroidApkWorkflowForProject(prompt.projectId, prompt.branch)
+                    prefsRepo.setProjectApkWorkflowChoice(prompt.projectId, "ENABLED")
+                    repository.appendCryptoAudit(
+                        eventType = "FILE_CHANGE",
+                        actor = "FORGE_DEVOPS",
+                        target = AutonomousDevOpsEngine.APK_WORKFLOW_PATH,
+                        verdict = "ALLOW",
+                        payloadSummary = "Added opt-in GitHub Actions APK auto-build workflow for '${prompt.projectName}'",
+                        accountId = _selectedAccountId.value
+                    )
+                    showMessage("Added .github/workflows/build-android-apk.yml to '${prompt.projectName}'")
+                }
+                "DECLINE" -> {
+                    prefsRepo.setProjectApkWorkflowChoice(prompt.projectId, "DECLINED")
+                    showMessage("Skipped APK auto-build workflow for '${prompt.projectName}'")
+                }
+                else -> Unit
+            }
+            if (prompt.isPushFlow && prompt.targetRepo.isNotBlank()) {
+                pushToGitHub(prompt.targetRepo, prompt.branch, prompt.commitMessage)
+            }
+        }
+    }
+
+    fun removeApkWorkflowFromActiveProject() {
+        val projectId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            repository.deleteFile(projectId, AutonomousDevOpsEngine.APK_WORKFLOW_PATH, actor = "IDE_USER")
+            prefsRepo.setProjectApkWorkflowChoice(projectId, "DECLINED")
+            showMessage("Removed .github/workflows/build-android-apk.yml from active project")
         }
     }
 

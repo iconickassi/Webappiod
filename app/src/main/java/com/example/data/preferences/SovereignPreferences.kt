@@ -100,6 +100,10 @@ data class SovereignSettings(
     val vaultPassphraseHash: String = "",
     val vaultAutoLockOnBackground: Boolean = true,
     val vaultDeviceCredentialEnabled: Boolean = true,
+    val biometricGateAppEntry: Boolean = false,
+    val biometricGateSensitiveSettings: Boolean = true,
+    // Per-project opt-in choices for GitHub Actions Android APK Auto-Build workflow ("ENABLED" / "DECLINED")
+    val projectApkWorkflowChoices: Map<Long, String> = emptyMap(),
     // Zero-Touch First-Launch Auto-Setup State
     val firstLaunchAutoSetupComplete: Boolean = false,
     val autoSetupCompletedAtMs: Long = 0L,
@@ -200,6 +204,9 @@ class SovereignPreferencesRepository(private val context: Context) {
         val VAULT_PASS_HASH = stringPreferencesKey("vault_pass_hash")
         val VAULT_AUTO_LOCK_BG = booleanPreferencesKey("vault_auto_lock_bg")
         val VAULT_DEVICE_CRED = booleanPreferencesKey("vault_device_cred")
+        val BIOMETRIC_APP_ENTRY = booleanPreferencesKey("biometric_gate_app_entry")
+        val BIOMETRIC_SENSITIVE_SETTINGS = booleanPreferencesKey("biometric_gate_sensitive_settings")
+        val PROJECT_APK_WORKFLOW_CHOICES = stringPreferencesKey("project_apk_workflow_choices")
         // Zero-Touch First-Launch Auto-Setup
         val AUTO_SETUP_COMPLETE = booleanPreferencesKey("auto_setup_complete")
         val AUTO_SETUP_AT_MS = longPreferencesKey("auto_setup_at_ms")
@@ -300,6 +307,9 @@ class SovereignPreferencesRepository(private val context: Context) {
             vaultPassphraseHash = prefs[Keys.VAULT_PASS_HASH] ?: "",
             vaultAutoLockOnBackground = prefs[Keys.VAULT_AUTO_LOCK_BG] ?: true,
             vaultDeviceCredentialEnabled = prefs[Keys.VAULT_DEVICE_CRED] ?: true,
+            biometricGateAppEntry = prefs[Keys.BIOMETRIC_APP_ENTRY] ?: false,
+            biometricGateSensitiveSettings = prefs[Keys.BIOMETRIC_SENSITIVE_SETTINGS] ?: true,
+            projectApkWorkflowChoices = decodeWorkflowChoices(prefs[Keys.PROJECT_APK_WORKFLOW_CHOICES]),
             firstLaunchAutoSetupComplete = prefs[Keys.AUTO_SETUP_COMPLETE] ?: false,
             autoSetupCompletedAtMs = prefs[Keys.AUTO_SETUP_AT_MS] ?: 0L,
             omaEnabled = prefs[Keys.OMA_ENABLED] ?: true,
@@ -536,6 +546,37 @@ class SovereignPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateBiometricGatePolicy(
+        gateAppEntry: Boolean,
+        gateSensitiveSettings: Boolean
+    ) {
+        context.sovereignDataStore.edit {
+            it[Keys.BIOMETRIC_APP_ENTRY] = gateAppEntry
+            it[Keys.BIOMETRIC_SENSITIVE_SETTINGS] = gateSensitiveSettings
+        }
+    }
+
+    suspend fun setProjectApkWorkflowChoice(projectId: Long, choice: String) {
+        context.sovereignDataStore.edit { prefs ->
+            val map = decodeWorkflowChoices(prefs[Keys.PROJECT_APK_WORKFLOW_CHOICES]).toMutableMap()
+            if (choice.isBlank()) map.remove(projectId) else map[projectId] = choice
+            prefs[Keys.PROJECT_APK_WORKFLOW_CHOICES] = encodeWorkflowChoices(map)
+        }
+    }
+
+    private fun decodeWorkflowChoices(raw: String?): Map<Long, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return raw.split(";").mapNotNull { entry ->
+            val parts = entry.split("=")
+            val id = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+            val v = parts.getOrNull(1)?.trim().orEmpty()
+            if (v.isEmpty()) null else id to v
+        }.toMap()
+    }
+
+    private fun encodeWorkflowChoices(map: Map<Long, String>): String =
+        map.entries.joinToString(";") { "${it.key}=${it.value}" }
+
     suspend fun markFirstLaunchAutoSetupComplete() {
         context.sovereignDataStore.edit {
             it[Keys.AUTO_SETUP_COMPLETE] = true
@@ -613,6 +654,9 @@ class SovereignPreferencesRepository(private val context: Context) {
             }
             it[Keys.AUTO_SAVE_ON_CHANGE] = settings.autoSaveOnChange
             it[Keys.AUTO_SAVE_DEBOUNCE_MS] = settings.autoSaveDebounceMs.coerceIn(250L, 5000L)
+            it[Keys.BIOMETRIC_APP_ENTRY] = settings.biometricGateAppEntry
+            it[Keys.BIOMETRIC_SENSITIVE_SETTINGS] = settings.biometricGateSensitiveSettings
+            it[Keys.PROJECT_APK_WORKFLOW_CHOICES] = encodeWorkflowChoices(settings.projectApkWorkflowChoices)
             it[Keys.OMA_ENABLED] = settings.omaEnabled
             it[Keys.OMA_PERSONA_NAME] = settings.omaPersonaName.trim().ifBlank { "OMa" }
             it[Keys.OMA_AUTONOMY_MODE] = settings.omaAutonomyMode.trim().ifBlank { "FULL_AUTONOMOUS" }

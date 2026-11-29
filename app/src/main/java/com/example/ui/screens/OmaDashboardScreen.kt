@@ -100,6 +100,7 @@ import com.example.data.repository.LedgerVerificationReport
 import com.example.engine.ai.DetectedGgufModel
 import com.example.engine.ai.ParsedOmaMessage
 import com.example.engine.telemetry.SovereignNotificationManager
+import com.example.engine.telemetry.SystemResourceSnapshot
 import com.example.engine.web.WebServerState
 import com.example.ui.components.AgentStatusLogCard
 import com.example.ui.components.CustomColorPresetsGrid
@@ -109,6 +110,7 @@ import com.example.ui.components.OmaMemoryEditorDialog
 import com.example.ui.components.PerformanceActivityChartsCard
 import com.example.ui.components.SovereignCard
 import com.example.ui.components.StatusBeaconPill
+import com.example.ui.components.SystemResourceMonitorCard
 import com.example.ui.theme.AmberSignal
 import com.example.ui.theme.CrimsonLock
 import com.example.ui.theme.CustomColorPresetSlot
@@ -153,6 +155,10 @@ fun OmaDashboardScreen(
     isPlatformSaving: Boolean,
     hasUnsavedChanges: Boolean,
     hasNotificationPermission: Boolean,
+    systemResources: SystemResourceSnapshot,
+    isResourceMonitorPaused: Boolean,
+    activeAutonomousWorkers: Int,
+    onToggleResourceMonitorPaused: () -> Unit,
     onSendCommand: (String) -> Unit,
     onClearChat: () -> Unit,
     onSavePlatformWide: () -> Unit,
@@ -359,6 +365,10 @@ fun OmaDashboardScreen(
                         agentStatusLogs = agentStatusLogs,
                         isOmaBusy = isOmaBusy,
                         isPlatformSaving = isPlatformSaving,
+                        systemResources = systemResources,
+                        isResourceMonitorPaused = isResourceMonitorPaused,
+                        activeAutonomousWorkers = activeAutonomousWorkers,
+                        onToggleResourceMonitorPaused = onToggleResourceMonitorPaused,
                         onSavePlatformWide = onSavePlatformWide,
                         onClearCommandLogs = onClearCommandLogs,
                         onClearStatusLogs = onClearStatusLogs,
@@ -454,6 +464,10 @@ private fun OmaOverviewPane(
     agentStatusLogs: List<AgentStatusLogEntity>,
     isOmaBusy: Boolean,
     isPlatformSaving: Boolean,
+    systemResources: SystemResourceSnapshot,
+    isResourceMonitorPaused: Boolean,
+    activeAutonomousWorkers: Int,
+    onToggleResourceMonitorPaused: () -> Unit,
     onSavePlatformWide: () -> Unit,
     onClearCommandLogs: () -> Unit,
     onClearStatusLogs: () -> Unit,
@@ -567,6 +581,16 @@ private fun OmaOverviewPane(
                     )
                 }
             }
+        }
+
+        // Real-Time System Resource Monitor (CPU, RAM & Battery impact of autonomous agents)
+        item {
+            SystemResourceMonitorCard(
+                snapshot = systemResources,
+                activeAutonomousTasks = activeAutonomousWorkers,
+                isPaused = isResourceMonitorPaused,
+                onTogglePause = onToggleResourceMonitorPaused
+            )
         }
 
         // Quick Autonomous Actions & Direct Jumps

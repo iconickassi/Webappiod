@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.BuildCircle
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
@@ -94,7 +96,9 @@ import com.example.data.repository.ParsedBoilerplateTemplate
 import com.example.engine.ai.DetectedGgufModel
 import com.example.engine.ai.GgufScanResult
 import com.example.engine.ai.ModelSwitchEvent
+import com.example.engine.integrations.AutonomousDevOpsEngine
 import com.example.engine.integrations.GitHubRepoSummary
+import com.example.engine.security.BiometricAvailabilityReport
 import com.example.engine.security.SovereignCryptoVault
 import com.example.ui.components.AiEngineAndUploadPanel
 import com.example.ui.components.AiTracingAndBackupsPanel
@@ -240,6 +244,12 @@ fun EnterpriseStudioScreen(
     onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
     onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
     onLockVaultNow: () -> Unit,
+    biometricReport: BiometricAvailabilityReport,
+    hasApkWorkflowInActiveProject: Boolean,
+    onUpdateBiometricGatePolicy: (Boolean, Boolean) -> Unit,
+    onTestBiometricPrompt: () -> Unit,
+    onPromptApkWorkflow: () -> Unit,
+    onRemoveApkWorkflow: () -> Unit,
     onFactoryResetToProduction: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -503,6 +513,9 @@ fun EnterpriseStudioScreen(
                                 onReEncryptAllTokens = onReEncryptAllTokens,
                                 onPullGithub = onPullGithub,
                                 onPushGithub = onPushGithub,
+                                hasApkWorkflowInActiveProject = hasApkWorkflowInActiveProject,
+                                onPromptApkWorkflow = onPromptApkWorkflow,
+                                onRemoveApkWorkflow = onRemoveApkWorkflow,
                                 onTriggerWebhook = onTriggerWebhook,
                                 onImportFile = onImportFile,
                                 onExportZip = onExportZip
@@ -557,6 +570,9 @@ fun EnterpriseStudioScreen(
                                 onSetupVaultPassphrase = onSetupVaultPassphrase,
                                 onUpdateVaultLockPolicy = onUpdateVaultLockPolicy,
                                 onLockVaultNow = onLockVaultNow,
+                                biometricReport = biometricReport,
+                                onUpdateBiometricGatePolicy = onUpdateBiometricGatePolicy,
+                                onTestBiometricPrompt = onTestBiometricPrompt,
                                 onFactoryResetToProduction = onFactoryResetToProduction
                             )
                         }
@@ -608,6 +624,9 @@ private fun GitHubAndDeploySection(
     onReEncryptAllTokens: () -> Unit,
     onPullGithub: (String, String) -> Unit,
     onPushGithub: (String, String, String) -> Unit,
+    hasApkWorkflowInActiveProject: Boolean,
+    onPromptApkWorkflow: () -> Unit,
+    onRemoveApkWorkflow: () -> Unit,
     onTriggerWebhook: (String) -> Unit,
     onImportFile: () -> Unit,
     onExportZip: () -> Unit
@@ -985,6 +1004,64 @@ private fun GitHubAndDeploySection(
                     Text("Commit & Push")
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            val projectApkChoice = activeProject?.id?.let { settings.projectApkWorkflowChoices[it] }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.background)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BuildCircle,
+                        contentDescription = null,
+                        tint = if (hasApkWorkflowInActiveProject) SovereignEmerald else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "GitHub Actions APK Auto-Build (Opt-In)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = when {
+                                hasApkWorkflowInActiveProject -> "Active: ${AutonomousDevOpsEngine.APK_WORKFLOW_PATH} builds a ready-to-install phone APK on every push."
+                                projectApkChoice == "DECLINED" -> "Opted out for this project. Tap Configure to enable later."
+                                else -> "Automatically asks on push whether to add an Android APK build workflow."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.size(8.dp))
+                if (hasApkWorkflowInActiveProject) {
+                    OutlinedButton(
+                        onClick = onRemoveApkWorkflow,
+                        modifier = Modifier.testTag("remove_apk_workflow_button")
+                    ) {
+                        Text("Remove")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onPromptApkWorkflow,
+                        enabled = activeProject != null,
+                        modifier = Modifier.testTag("configure_apk_workflow_button")
+                    ) {
+                        Text("Configure")
+                    }
+                }
+            }
         }
 
         // Per-Project Git Credential Routing Matrix
@@ -1129,6 +1206,9 @@ private fun ZeroTrustAndLlmSection(
     onSetupVaultPassphrase: (String, String, Boolean) -> Unit,
     onUpdateVaultLockPolicy: (Boolean, Boolean, Boolean) -> Unit,
     onLockVaultNow: () -> Unit,
+    biometricReport: BiometricAvailabilityReport,
+    onUpdateBiometricGatePolicy: (Boolean, Boolean) -> Unit,
+    onTestBiometricPrompt: () -> Unit,
     onFactoryResetToProduction: () -> Unit
 ) {
     var selectedProvider by remember(settings.llmProvider) { mutableStateOf(settings.llmProvider) }
@@ -1275,7 +1355,9 @@ private fun ZeroTrustAndLlmSection(
                 ) {
                     Text("Seal Passphrase & Enable Lock")
                 }
-                if (settings.vaultLockEnabled && settings.vaultPassphraseHash.isNotBlank()) {
+                val canLockVaultNow = (settings.vaultLockEnabled && settings.vaultPassphraseHash.isNotBlank()) ||
+                    (settings.biometricGateAppEntry && biometricReport.state.canAuthenticate)
+                if (canLockVaultNow) {
                     OutlinedButton(
                         onClick = onLockVaultNow,
                         modifier = Modifier.testTag("lock_vault_now_settings_button")
@@ -1286,9 +1368,112 @@ private fun ZeroTrustAndLlmSection(
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            // Zero-Trust Android BiometricPrompt Layer
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.background)
+                    .border(
+                        1.dp,
+                        if (biometricReport.state.canAuthenticate) SovereignEmerald.copy(alpha = 0.55f) else AmberSignal.copy(alpha = 0.55f),
+                        MaterialTheme.shapes.small
+                    )
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fingerprint,
+                            contentDescription = "Biometric authentication",
+                            tint = if (biometricReport.state.canAuthenticate) SovereignEmerald else AmberSignal,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Zero-Trust BiometricPrompt Layer",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = biometricReport.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    StatusBeaconPill(
+                        label = biometricReport.state.label,
+                        accentColor = if (biometricReport.state.canAuthenticate) SovereignEmerald else AmberSignal
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Biometric App Entry Lock (BiometricPrompt)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Require Samsung fingerprint, face, or device PIN when launching or resuming the app.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.biometricGateAppEntry,
+                        enabled = biometricReport.state.canAuthenticate,
+                        onCheckedChange = {
+                            onUpdateBiometricGatePolicy(it, settings.biometricGateSensitiveSettings)
+                        },
+                        modifier = Modifier.testTag("biometric_app_entry_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Require Biometrics for Sensitive Settings", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Protects Air-Gap disable, Git credentials, ledger wipes, vault policy changes & factory resets.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.biometricGateSensitiveSettings,
+                        enabled = biometricReport.state.canAuthenticate,
+                        onCheckedChange = {
+                            onUpdateBiometricGatePolicy(settings.biometricGateAppEntry, it)
+                        },
+                        modifier = Modifier.testTag("biometric_sensitive_settings_switch")
+                    )
+                }
+                OutlinedButton(
+                    onClick = onTestBiometricPrompt,
+                    enabled = biometricReport.state.canAuthenticate,
+                    modifier = Modifier.fillMaxWidth().testTag("test_biometric_prompt_button")
+                ) {
+                    Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Verify BiometricPrompt Now")
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Require Login on App Launch", style = MaterialTheme.typography.bodySmall)
+                Text("Require Passphrase Login on App Launch", style = MaterialTheme.typography.bodySmall)
                 Switch(
                     checked = settings.vaultLockEnabled,
                     onCheckedChange = {
@@ -1307,7 +1492,7 @@ private fun ZeroTrustAndLlmSection(
                 )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Allow Samsung Biometrics / Device PIN Unlock", style = MaterialTheme.typography.bodySmall)
+                Text("Allow Biometric Fallback on Passphrase Lock", style = MaterialTheme.typography.bodySmall)
                 Switch(
                     checked = settings.vaultDeviceCredentialEnabled,
                     onCheckedChange = {
