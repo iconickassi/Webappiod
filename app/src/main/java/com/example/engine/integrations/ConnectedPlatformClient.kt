@@ -6,6 +6,7 @@ import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
+import com.example.engine.telemetry.AgentNetworkEgressMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -33,6 +34,7 @@ class ConnectedPlatformClient(
     private val githubClient: GitHubIntegrationClient
 ) {
     private val client = OkHttpClient.Builder()
+        .addInterceptor(AgentNetworkEgressMonitor.createOkHttpInterceptor("Forge GitHub DevOps"))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -68,6 +70,7 @@ class ConnectedPlatformClient(
             val reason = "Master Air-Gap is ON. Disable Air-Gap in Zero-Trust Vault to probe ${platform.name}."
             repository.updateConnectedPlatformStatus(platform.id, "BLOCKED", reason)
             repository.logAudit("EGRESS_BLOCK", "PLATFORM_PROBE", platform.name, "DENY", reason)
+            AgentNetworkEgressMonitor.recordBlockedAttempt("Forge GitHub DevOps", platform.endpointUrl.ifBlank { platform.name }, reason, method = "HEAD")
             return@withContext PlatformDispatchResult.BlockedByZeroTrust(reason)
         }
 
@@ -100,6 +103,7 @@ class ConnectedPlatformClient(
         if (!valid) {
             repository.updateConnectedPlatformStatus(platform.id, "BLOCKED", hostOrErr)
             repository.logAudit("EGRESS_BLOCK", "PLATFORM_PROBE", platform.name, "DENY", hostOrErr)
+            AgentNetworkEgressMonitor.recordBlockedAttempt("Forge GitHub DevOps", effectiveUrl.ifBlank { platform.name }, hostOrErr, method = "HEAD")
             return@withContext PlatformDispatchResult.BlockedByZeroTrust(hostOrErr)
         }
 
@@ -157,6 +161,7 @@ class ConnectedPlatformClient(
             val reason = "Blocked ${platform.name} dispatch because Master Air-Gap is ON."
             repository.updateConnectedPlatformStatus(platform.id, "BLOCKED", reason)
             repository.logAudit("EGRESS_BLOCK", actor, platform.name, "DENY", reason)
+            AgentNetworkEgressMonitor.recordBlockedAttempt(actor.ifBlank { "Forge GitHub DevOps" }, platform.endpointUrl.ifBlank { platform.name }, reason, method = "POST")
             return@withContext PlatformDispatchResult.BlockedByZeroTrust(reason)
         }
         if (!platform.enabled) {
@@ -187,6 +192,7 @@ class ConnectedPlatformClient(
         if (!valid) {
             repository.updateConnectedPlatformStatus(platform.id, "BLOCKED", hostOrErr)
             repository.logAudit("EGRESS_BLOCK", actor, platform.name, "DENY", hostOrErr)
+            AgentNetworkEgressMonitor.recordBlockedAttempt(actor.ifBlank { "Forge GitHub DevOps" }, platform.endpointUrl.ifBlank { platform.name }, hostOrErr, method = "POST")
             return@withContext PlatformDispatchResult.BlockedByZeroTrust(hostOrErr)
         }
 
@@ -214,6 +220,7 @@ class ConnectedPlatformClient(
 
             val reqBuilder = Request.Builder()
                 .url(platform.endpointUrl.trim())
+                .header(AgentNetworkEgressMonitor.INTERNAL_AGENT_HEADER, actor.ifBlank { "Forge GitHub DevOps" })
                 .header("User-Agent", "Aegis-Sovereign-Ops/3.0")
                 .post(payload)
             val plainPlatformToken = if (platform.apiToken.isNotBlank()) {

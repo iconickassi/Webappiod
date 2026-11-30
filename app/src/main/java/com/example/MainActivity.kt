@@ -189,6 +189,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val omaPendingNavigation by viewModel.omaPendingNavigation.collectAsStateWithLifecycle()
     val systemResources by viewModel.systemResources.collectAsStateWithLifecycle()
     val isResourceMonitorPaused by viewModel.isResourceMonitorPaused.collectAsStateWithLifecycle()
+    val networkEgress by viewModel.networkEgressSnapshot.collectAsStateWithLifecycle()
     val pendingApkWorkflowPrompt by viewModel.pendingApkWorkflowPrompt.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val fragmentActivity = context as? FragmentActivity
@@ -457,6 +458,11 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             isResourceMonitorPaused = isResourceMonitorPaused,
                             activeAutonomousWorkers = activeAutonomousWorkers,
                             onToggleResourceMonitorPaused = viewModel::toggleResourceMonitorPaused,
+                            networkEgress = networkEgress,
+                            onRefreshNetworkEgress = viewModel::refreshNetworkEgressTelemetry,
+                            onResetNetworkEgress = viewModel::resetNetworkEgressCounters,
+                            onEngageAirGapFromEgress = viewModel::engageAirGapFromEgressMonitor,
+                            onUpdateEgressAlertThreshold = viewModel::updateEgressAlertThreshold,
                             onSendCommand = viewModel::sendOmaCommand,
                             onClearChat = viewModel::clearOmaChat,
                             onSavePlatformWide = { viewModel.savePlatformWide("OMA_DASHBOARD_SAVE") },

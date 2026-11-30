@@ -7,6 +7,7 @@ import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
+import com.example.engine.telemetry.AgentNetworkEgressMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -76,6 +77,7 @@ class GitHubIntegrationClient(
     private val repository: SovereignIdeRepository
 ) {
     private val client = OkHttpClient.Builder()
+        .addInterceptor(AgentNetworkEgressMonitor.createOkHttpInterceptor("Forge GitHub DevOps"))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -133,6 +135,7 @@ class GitHubIntegrationClient(
             val reason = "Blocked by Master Air-Gap Switch. Disable Air-Gap to sync with $provider."
             repository.logAudit("EGRESS_BLOCK", actor, target, "DENY", reason)
             repository.appendCryptoAudit("GIT_CREDENTIAL", actor, target, "DENY", reason, accountId = account?.enterpriseAccountId ?: 0L)
+            AgentNetworkEgressMonitor.recordBlockedAttempt("Forge GitHub DevOps", target, reason)
             return null to reason
         }
         if (account != null) {
@@ -140,6 +143,7 @@ class GitHubIntegrationClient(
                 val reason = "$provider account '${account.label}' egress is locked OFF. Authorize egress on '${account.label}' in Enterprise > GitHub & Deploy."
                 repository.logAudit("EGRESS_BLOCK", actor, target, "DENY", reason)
                 repository.appendCryptoAudit("GIT_CREDENTIAL", actor, target, "DENY", reason, accountId = account.enterpriseAccountId)
+                AgentNetworkEgressMonitor.recordBlockedAttempt("Forge GitHub DevOps", target, reason)
                 return null to reason
             }
             if (account.personalAccessToken.isBlank()) {

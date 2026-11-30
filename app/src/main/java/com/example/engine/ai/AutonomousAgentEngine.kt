@@ -347,13 +347,15 @@ Never include external CDNs, tracking scripts, or hardcoded secrets.
 
         val paramsJson = buildParamsJson(settings)
 
+        val leadAgentName = workforce.firstOrNull { it.enabled }?.name?.ifBlank { "Primary Operator" } ?: "Primary Operator"
         return when (
             val result = llmClient.chatCompletion(
                 settings = settings,
                 systemPrompt = systemPrompt,
                 userPrompt = ctx.toString(),
                 modelOverride = resolvedModel?.modelSlug,
-                ggufLocationRef = resolvedModel?.ggufModel?.locationRef
+                ggufLocationRef = resolvedModel?.ggufModel?.locationRef,
+                agentName = leadAgentName
             )
         ) {
             is LlmCallResult.Success -> {

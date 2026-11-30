@@ -73,6 +73,8 @@ import com.example.engine.integrations.PlatformDispatchResult
 import com.example.engine.security.SovereignBiometricManager
 import com.example.engine.security.SovereignCryptoVault
 import com.example.engine.security.ZeroTrustGuard
+import com.example.engine.telemetry.AgentNetworkEgressMonitor
+import com.example.engine.telemetry.NetworkEgressSnapshot
 import com.example.engine.telemetry.SovereignNotificationManager
 import com.example.engine.telemetry.SystemResourceMonitor
 import com.example.engine.telemetry.SystemResourceSnapshot
@@ -503,6 +505,20 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = SystemResourceSnapshot()
         )
 
+    val networkEgressSnapshot: StateFlow<NetworkEgressSnapshot> = kotlinx.coroutines.flow.merge(
+        AgentNetworkEgressMonitor.snapshot,
+        kotlinx.coroutines.flow.flow {
+            while (true) {
+                emit(AgentNetworkEgressMonitor.pollOsTrafficStats())
+                kotlinx.coroutines.delay(2500L)
+            }
+        }
+    ).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(3000),
+        initialValue = AgentNetworkEgressMonitor.snapshot.value
+    )
+
     private val _pendingApkWorkflowPrompt = MutableStateFlow<PendingApkWorkflowPrompt?>(null)
     val pendingApkWorkflowPrompt: StateFlow<PendingApkWorkflowPrompt?> = _pendingApkWorkflowPrompt.asStateFlow()
 
@@ -544,6 +560,46 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             if (!savedSettings.firstLaunchAutoSetupComplete) {
                 prefsRepo.markFirstLaunchAutoSetupComplete()
                 showMessage("Aegis IDE auto-setup complete — Air-Gap, 6h backups & local .gguf bridge ready")
+            }
+        }
+
+        // Keep Zero-Trust Agent Network Egress Monitor synced with Air-Gap state & autonomous workforce
+        viewModelScope.launch {
+            settings.collect { currentSettings ->
+                AgentNetworkEgressMonitor.updateAirGapState(currentSettings.airGapEnforced)
+            }
+        }
+        viewModelScope.launch {
+            workforce.collect { agents ->
+                AgentNetworkEgressMonitor.syncWorkforceAgents(agents)
+            }
+        }
+        viewModelScope.launch {
+            AgentNetworkEgressMonitor.unexpectedAlerts.collect { alertEvent ->
+                val accId = _selectedAccountId.value
+                repository.logAudit(
+                    category = "EGRESS_ANOMALY",
+                    actor = alertEvent.agentName,
+                    target = alertEvent.host,
+                    verdict = if (alertEvent.blocked) "DENY" else "ALERT",
+                    details = alertEvent.reason
+                )
+                repository.appendCryptoAudit(
+                    eventType = "EGRESS_ANOMALY",
+                    actor = alertEvent.agentName,
+                    target = alertEvent.endpointPreview,
+                    verdict = if (alertEvent.blocked) "DENY" else "ALERT",
+                    payloadSummary = "${alertEvent.reason} (${AgentNetworkEgressMonitor.formatBytes(alertEvent.outgoingBytes)})",
+                    accountId = accId
+                )
+                notificationManager.notifyCriticalError(
+                    accountId = accId,
+                    agentName = alertEvent.agentName,
+                    errorTitle = "Unexpected Egress Detected",
+                    errorDetails = alertEvent.reason,
+                    actionTarget = "OMA",
+                    settings = settings.value
+                )
             }
         }
 
@@ -2555,9 +2611,29 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Real-Time Resource Monitor & Opt-In GitHub Actions APK Auto-Build Prompt ---
+    // --- Real-Time Resource Monitor, Network Egress Monitor & Opt-In GitHub Actions APK Auto-Build Prompt ---
     fun toggleResourceMonitorPaused() {
         _isResourceMonitorPaused.update { !it }
+    }
+
+    fun refreshNetworkEgressTelemetry() {
+        AgentNetworkEgressMonitor.pollOsTrafficStats()
+        showMessage("Polled Android kernel TrafficStats & per-agent TX counters")
+    }
+
+    fun resetNetworkEgressCounters() {
+        AgentNetworkEgressMonitor.resetCounters()
+        showMessage("Reset session outgoing byte counters for all autonomous agents")
+    }
+
+    fun updateEgressAlertThreshold(thresholdBytes: Long) {
+        AgentNetworkEgressMonitor.setAlertThresholdBytes(thresholdBytes)
+        showMessage("Updated unexpected egress alert limit to ${AgentNetworkEgressMonitor.formatBytes(thresholdBytes)}")
+    }
+
+    fun engageAirGapFromEgressMonitor() {
+        setAirGapEnforced(true)
+        showMessage("Master Air-Gap LOCKED — all external agent egress blocked")
     }
 
     private fun countActiveAutonomousWorkers(): Int {

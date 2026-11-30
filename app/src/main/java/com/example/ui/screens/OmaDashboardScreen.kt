@@ -99,9 +99,11 @@ import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.LedgerVerificationReport
 import com.example.engine.ai.DetectedGgufModel
 import com.example.engine.ai.ParsedOmaMessage
+import com.example.engine.telemetry.NetworkEgressSnapshot
 import com.example.engine.telemetry.SovereignNotificationManager
 import com.example.engine.telemetry.SystemResourceSnapshot
 import com.example.engine.web.WebServerState
+import com.example.ui.components.AgentNetworkEgressMonitorCard
 import com.example.ui.components.AgentStatusLogCard
 import com.example.ui.components.CustomColorPresetsGrid
 import com.example.ui.components.ExpandableCommandLogCard
@@ -159,6 +161,11 @@ fun OmaDashboardScreen(
     isResourceMonitorPaused: Boolean,
     activeAutonomousWorkers: Int,
     onToggleResourceMonitorPaused: () -> Unit,
+    networkEgress: NetworkEgressSnapshot,
+    onRefreshNetworkEgress: () -> Unit,
+    onResetNetworkEgress: () -> Unit,
+    onEngageAirGapFromEgress: () -> Unit,
+    onUpdateEgressAlertThreshold: (Long) -> Unit,
     onSendCommand: (String) -> Unit,
     onClearChat: () -> Unit,
     onSavePlatformWide: () -> Unit,
@@ -369,6 +376,11 @@ fun OmaDashboardScreen(
                         isResourceMonitorPaused = isResourceMonitorPaused,
                         activeAutonomousWorkers = activeAutonomousWorkers,
                         onToggleResourceMonitorPaused = onToggleResourceMonitorPaused,
+                        networkEgress = networkEgress,
+                        onRefreshNetworkEgress = onRefreshNetworkEgress,
+                        onResetNetworkEgress = onResetNetworkEgress,
+                        onEngageAirGapFromEgress = onEngageAirGapFromEgress,
+                        onUpdateEgressAlertThreshold = onUpdateEgressAlertThreshold,
                         onSavePlatformWide = onSavePlatformWide,
                         onClearCommandLogs = onClearCommandLogs,
                         onClearStatusLogs = onClearStatusLogs,
@@ -468,6 +480,11 @@ private fun OmaOverviewPane(
     isResourceMonitorPaused: Boolean,
     activeAutonomousWorkers: Int,
     onToggleResourceMonitorPaused: () -> Unit,
+    networkEgress: NetworkEgressSnapshot,
+    onRefreshNetworkEgress: () -> Unit,
+    onResetNetworkEgress: () -> Unit,
+    onEngageAirGapFromEgress: () -> Unit,
+    onUpdateEgressAlertThreshold: (Long) -> Unit,
     onSavePlatformWide: () -> Unit,
     onClearCommandLogs: () -> Unit,
     onClearStatusLogs: () -> Unit,
@@ -590,6 +607,17 @@ private fun OmaOverviewPane(
                 activeAutonomousTasks = activeAutonomousWorkers,
                 isPaused = isResourceMonitorPaused,
                 onTogglePause = onToggleResourceMonitorPaused
+            )
+        }
+
+        // Zero-Trust Per-Agent Network Usage & Outgoing Egress Monitor
+        item {
+            AgentNetworkEgressMonitorCard(
+                snapshot = networkEgress,
+                onRefreshTrafficStats = onRefreshNetworkEgress,
+                onResetCounters = onResetNetworkEgress,
+                onEngageAirGapLock = onEngageAirGapFromEgress,
+                onUpdateAlertThreshold = onUpdateEgressAlertThreshold
             )
         }
 

@@ -4,6 +4,7 @@ import com.example.data.preferences.LlmProviderType
 import com.example.data.preferences.SovereignSettings
 import com.example.data.repository.SovereignIdeRepository
 import com.example.engine.security.ZeroTrustGuard
+import com.example.engine.telemetry.AgentNetworkEgressMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -45,6 +46,7 @@ class LocalLlmClient(
     private val repository: SovereignIdeRepository
 ) {
     private val client = OkHttpClient.Builder()
+        .addInterceptor(AgentNetworkEgressMonitor.createOkHttpInterceptor("Primary Operator"))
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -72,6 +74,7 @@ class LocalLlmClient(
             )
             if (!validation.allowed) {
                 repository.logAudit("EGRESS_BLOCK", "LLM_CLIENT", endpoint, "DENY", validation.reason)
+                AgentNetworkEgressMonitor.recordBlockedAttempt("Primary Operator", endpoint, validation.reason, method = "GET")
                 return@withContext ModelDiscoveryResult.BlockedByZeroTrust(validation.reason)
             }
 
@@ -123,7 +126,8 @@ class LocalLlmClient(
         systemPrompt: String,
         userPrompt: String,
         modelOverride: String? = null,
-        ggufLocationRef: String? = null
+        ggufLocationRef: String? = null,
+        agentName: String = "Primary Operator"
     ): LlmCallResult = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         val baseUrl = settings.llmEndpointUrl.trimEnd('/')
@@ -143,6 +147,7 @@ class LocalLlmClient(
         )
         if (!validation.allowed) {
             repository.logAudit("EGRESS_BLOCK", "AGENT_LLM", endpoint, "DENY", validation.reason)
+            AgentNetworkEgressMonitor.recordBlockedAttempt(agentName, endpoint, validation.reason, method = "POST")
             return@withContext LlmCallResult.BlockedByZeroTrust(validation.reason)
         }
 
@@ -185,6 +190,7 @@ class LocalLlmClient(
         try {
             val reqBuilder = Request.Builder()
                 .url(endpoint)
+                .header(AgentNetworkEgressMonitor.INTERNAL_AGENT_HEADER, agentName)
                 .post(payload.toString().toRequestBody(jsonMediaType))
             if (settings.llmBearerToken.isNotBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer ${settings.llmBearerToken}")
@@ -269,6 +275,7 @@ class LocalLlmClient(
                 )
                 if (!validation.allowed) {
                     repository.logAudit("EGRESS_BLOCK", "MODEL_BRIDGE", endpoint, "DENY", validation.reason)
+                    AgentNetworkEgressMonitor.recordBlockedAttempt("Primary Operator", endpoint, validation.reason, method = "POST")
                     return@withContext RuntimeBridgeSyncResult(
                         ok = true,
                         message = "Active model set to '${model.modelSlug}' locally (Zero-Trust blocked runtime pre-warm)."

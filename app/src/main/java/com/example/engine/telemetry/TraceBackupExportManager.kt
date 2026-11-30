@@ -61,6 +61,7 @@ class TraceBackupExportManager(
     private val repository: SovereignIdeRepository
 ) {
     private val httpClient = OkHttpClient.Builder()
+        .addInterceptor(AgentNetworkEgressMonitor.createOkHttpInterceptor("Backup & Trace Relay"))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -258,10 +259,14 @@ class TraceBackupExportManager(
             return "READY_FOR_PROTON_SHARE" to "Compressed ZIP saved locally. Tap 'Email Proton' or set an HTTPS relay URL for silent 6h delivery."
         }
         if (settings.airGapEnforced) {
-            return "BLOCKED_AIR_GAP" to "Master Air-Gap is ON; compressed ZIP saved locally, external transmission deferred."
+            val msg = "Master Air-Gap is ON; compressed ZIP saved locally, external transmission deferred."
+            AgentNetworkEgressMonitor.recordBlockedAttempt("Backup & Trace Relay", relayUrl, msg, method = "POST")
+            return "BLOCKED_AIR_GAP" to msg
         }
         if (!settings.allowEmailRelayEgress) {
-            return "BLOCKED_AIR_GAP" to "Authorize HTTPS Relay Egress in Tracing & Backups to enable silent 6h transmission."
+            val msg = "Authorize HTTPS Relay Egress in Tracing & Backups to enable silent 6h transmission."
+            AgentNetworkEgressMonitor.recordBlockedAttempt("Backup & Trace Relay", relayUrl, msg, method = "POST")
+            return "BLOCKED_AIR_GAP" to msg
         }
         val uri = runCatching { URI(relayUrl) }.getOrNull()
         val host = uri?.host?.lowercase(Locale.US).orEmpty()
@@ -270,7 +275,9 @@ class TraceBackupExportManager(
             host.startsWith("169.254.") || host == "metadata.google.internal" ||
             host.endsWith(".local") || ZeroTrustGuard.isRfc1918PrivateIpv4(host)
         ) {
-            return "FAILED" to "Blocked: External transmission relay must be a valid external https:// endpoint."
+            val msg = "Blocked: External transmission relay must be a valid external https:// endpoint."
+            AgentNetworkEgressMonitor.recordBlockedAttempt("Backup & Trace Relay", relayUrl, msg, method = "POST")
+            return "FAILED" to msg
         }
 
         return try {
