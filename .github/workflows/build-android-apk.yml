@@ -2,51 +2,64 @@ name: Build Android APK for Phone
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "**" ]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.1.0'
+          gradle-version: '9.3.1'
 
-      - name: Ensure debug keystore exists for signing
+      - name: Prepare debug keystore for signing
         run: |
-          if [ ! -f debug.keystore ]; then
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
             keytool -genkey -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=Aegis IDE,O=Sovereign,C=US"
           fi
 
       - name: Build Debug APK
-        run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew :app:assembleDebug --no-daemon
-          else
-            gradle :app:assembleDebug --no-daemon
-          fi
+        run: gradle :app:assembleDebug --no-daemon
 
-      - name: Upload Ready-to-Install Phone APK
+      - name: Stage APK for download
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/*.apk dist/aegis-ide-phone.apk
+
+      - name: Upload Ready-to-Install Phone APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: aegis-phone-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 30
+          path: dist/aegis-ide-phone.apk
+          retention-days: 90
+
+      - name: Publish Direct-Download Phone APK Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-phone-apk
+          name: Aegis IDE — Latest Phone APK
+          body: |
+            Automated build of **Aegis IDE** for Android / Samsung.
+            Tap `aegis-ide-phone.apk` below on your phone to download and install directly.
+          files: dist/aegis-ide-phone.apk
+          make_latest: true
