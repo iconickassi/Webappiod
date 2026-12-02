@@ -191,6 +191,7 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
     val isResourceMonitorPaused by viewModel.isResourceMonitorPaused.collectAsStateWithLifecycle()
     val networkEgress by viewModel.networkEgressSnapshot.collectAsStateWithLifecycle()
     val pendingApkWorkflowPrompt by viewModel.pendingApkWorkflowPrompt.collectAsStateWithLifecycle()
+    val isAutoSetupRunning by viewModel.isAutoSetupRunning.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val fragmentActivity = context as? FragmentActivity
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -463,6 +464,9 @@ fun AegisIdeApp(viewModel: IdeViewModel) {
                             onResetNetworkEgress = viewModel::resetNetworkEgressCounters,
                             onEngageAirGapFromEgress = viewModel::engageAirGapFromEgressMonitor,
                             onUpdateEgressAlertThreshold = viewModel::updateEgressAlertThreshold,
+                            isAutoSetupRunning = isAutoSetupRunning,
+                            onRunAiAutoSetup = viewModel::triggerAiAutoSetup,
+                            onNotify = viewModel::showMessage,
                             onSendCommand = viewModel::sendOmaCommand,
                             onClearChat = viewModel::clearOmaChat,
                             onSavePlatformWide = { viewModel.savePlatformWide("OMA_DASHBOARD_SAVE") },

@@ -522,6 +522,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingApkWorkflowPrompt = MutableStateFlow<PendingApkWorkflowPrompt?>(null)
     val pendingApkWorkflowPrompt: StateFlow<PendingApkWorkflowPrompt?> = _pendingApkWorkflowPrompt.asStateFlow()
 
+    private val _isAutoSetupRunning = MutableStateFlow(false)
+    val isAutoSetupRunning: StateFlow<Boolean> = _isAutoSetupRunning.asStateFlow()
+
     init {
         viewModelScope.launch {
             val defaultAccountId = repository.ensureEnterpriseSeedData()
@@ -537,9 +540,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             selectAccount(activeAcc)
             _ledgerVerification.value = repository.verifyCryptoAuditLedgerIntegrity()
 
-            // Strict Zero-Trust: never auto-open network listeners while Master Air-Gap is ON.
-            if (!savedSettings.airGapEnforced && !webServerState.value.isRunning) {
-                webServer.start(savedSettings.webServerPort, savedSettings.webServerBindLan)
+            // Auto-start local loopback Web URL (127.0.0.1) on every launch — 100% Air-Gap safe on-device.
+            // External LAN binding (0.0.0.0) is only enabled when Air-Gap is explicitly turned OFF.
+            if (!webServerState.value.isRunning) {
+                val safeBindLan = !savedSettings.airGapEnforced && savedSettings.webServerBindLan
+                webServer.start(savedSettings.webServerPort, safeBindLan)
             }
 
             // Ensure 6-hour periodic WorkManager compressed ZIP & transcript backup is active
@@ -558,8 +563,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             if (!savedSettings.firstLaunchAutoSetupComplete) {
-                prefsRepo.markFirstLaunchAutoSetupComplete()
-                showMessage("Aegis IDE auto-setup complete — Air-Gap, 6h backups & local .gguf bridge ready")
+                runAutonomousAiSelfSetupInternal(accountId = activeAcc, isManualTrigger = false)
             }
         }
 
@@ -2634,6 +2638,84 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun engageAirGapFromEgressMonitor() {
         setAirGapEnforced(true)
         showMessage("Master Air-Gap LOCKED — all external agent egress blocked")
+    }
+
+    fun triggerAiAutoSetup() {
+        if (_isAutoSetupRunning.value) return
+        viewModelScope.launch {
+            runAutonomousAiSelfSetupInternal(accountId = _selectedAccountId.value, isManualTrigger = true)
+        }
+    }
+
+    private suspend fun runAutonomousAiSelfSetupInternal(accountId: Long, isManualTrigger: Boolean) {
+        _isAutoSetupRunning.value = true
+        try {
+            val s = prefsRepo.getSettingsOnce()
+            val defaultAccId = repository.ensureEnterpriseSeedData()
+            val targetAccId = if (accountId > 0L) accountId else defaultAccId
+
+            // 1. Guarantee local loopback Web URL is live (strictly loopback if Air-Gap is ON)
+            val safeBindLan = !s.airGapEnforced && s.webServerBindLan
+            if (!webServerState.value.isRunning) {
+                webServer.start(s.webServerPort, safeBindLan)
+            }
+
+            // 2. Ensure 6-hour backups & local GGUF bridge are provisioned
+            TraceBackupExportManager.schedulePeriodicBackup(
+                context = getApplication(),
+                enabled = s.autoBackupEnabled,
+                intervalHours = s.backupIntervalHours
+            )
+            modelBridge.scanAndSyncFolder(
+                accountId = targetAccId,
+                treeUriString = s.ggufFolderUri,
+                folderLabel = s.ggufFolderLabel,
+                currentSettings = s
+            )
+
+            // 3. Verify SHA-256 audit ledger & refresh kernel egress stats
+            val ledger = repository.verifyCryptoAuditLedgerIntegrity()
+            _ledgerVerification.value = ledger
+            AgentNetworkEgressMonitor.pollOsTrafficStats()
+
+            val projectsList = repository.getProjectsForAccountOnce(targetAccId)
+            val agentsList = repository.getWorkforceOnce(targetAccId)
+            val liveUrl = webServerState.value.loopbackUrl
+
+            // 4. Record OMa self-setup memory & audit trail
+            repository.saveOmaMemory(
+                accountId = targetAccId,
+                category = "SYSTEM",
+                key = "Autonomous AI Auto-Setup Active",
+                value = "OMa auto-configured ${projectsList.size} workspace(s), ${agentsList.count { it.enabled }} AI agent(s), On-Device Sovereign Engine, 6h local backups, and instant Web URL at $liveUrl.",
+                pinned = true,
+                source = "OMA_AUTO_SETUP"
+            )
+            repository.recordAgentStatusTransition(
+                accountId = targetAccId,
+                agentName = s.omaPersonaName.ifBlank { "OMa" },
+                agentRole = "OPERATIONS_MANAGER",
+                newStatus = "READY",
+                activeTask = "Autonomous Self-Setup",
+                detail = "Web URL live at $liveUrl · Ledger ${if (ledger.isIntact) "INTACT" else "CHECK"} · Zero-PC mode ready"
+            )
+            repository.appendCryptoAudit(
+                eventType = "AUTO_SETUP",
+                actor = "OMA_AI",
+                target = liveUrl,
+                verdict = "ALLOW",
+                payloadSummary = "Autonomous AI self-setup verified workspaces, agents, backups & instant Web URL",
+                accountId = targetAccId
+            )
+            prefsRepo.markFirstLaunchAutoSetupComplete()
+
+            showMessage(
+                if (isManualTrigger) "OMa AI Auto-Setup complete — tap Open Web App to launch $liveUrl"
+                else "AI Auto-Setup ready — Web URL live at $liveUrl (no PC required)"
+            )
+        } finally {
+            _isAutoSetupRunning.value = false
+        }
     }
 
     private fun countActiveAutonomousWorkers(): Int {

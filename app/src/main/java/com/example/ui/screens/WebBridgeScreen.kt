@@ -220,16 +220,16 @@ fun WebBridgeScreen(
                     Spacer(Modifier.height(10.dp))
 
                     EndpointRow(
-                        label = "SAMSUNG LOOPBACK (ON-DEVICE / DEX)",
+                        label = "SAMSUNG PHONE WEB URL (AUTO-UNLOCKED)",
                         url = webState.loopbackUrl,
                         enabled = webState.isRunning,
                         onCopy = {
-                            clipboard.setText(AnnotatedString(webState.loopbackUrl))
-                            onNotify("Copied loopback URL")
+                            clipboard.setText(AnnotatedString(webState.instantAccessUrl))
+                            onNotify("Copied instant auto-login Web URL for Chrome / Samsung Internet")
                         },
                         onOpen = {
                             runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webState.loopbackUrl)))
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webState.instantAccessUrl)))
                             }.onFailure {
                                 onNotify("Open ${webState.loopbackUrl} in your browser")
                             }
@@ -240,17 +240,17 @@ fun WebBridgeScreen(
                         Spacer(Modifier.height(8.dp))
                         val lanDisplay = webState.lanUrl ?: "Connect Wi-Fi & start server to bind LAN IP"
                         EndpointRow(
-                            label = "LOCAL WI-FI LAN (LAPTOP / TABLET)",
+                            label = "LOCAL WI-FI LAN (TABLET / OTHER DEVICE)",
                             url = lanDisplay,
                             enabled = webState.isRunning && webState.lanUrl != null,
                             onCopy = {
-                                webState.lanUrl?.let {
+                                (webState.instantLanUrl ?: webState.lanUrl)?.let {
                                     clipboard.setText(AnnotatedString(it))
-                                    onNotify("Copied LAN URL")
+                                    onNotify("Copied instant LAN Web URL")
                                 }
                             },
                             onOpen = {
-                                webState.lanUrl?.let { url ->
+                                (webState.instantLanUrl ?: webState.lanUrl)?.let { url ->
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                     }

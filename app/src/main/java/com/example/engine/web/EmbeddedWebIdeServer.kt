@@ -51,7 +51,13 @@ data class WebServerState(
     val blockedRequests: Int = 0,
     val lastError: String? = null,
     val recentRequests: List<WebRequestLog> = emptyList()
-)
+) {
+    val instantAccessUrl: String
+        get() = "$loopbackUrl/#token=$sessionToken"
+
+    val instantLanUrl: String?
+        get() = lanUrl?.let { "$it/#token=$sessionToken" }
+}
 
 /**
  * Production-grade embedded HTTP/1.1 Enterprise Web App & IDE Server running locally on Android.
@@ -539,6 +545,26 @@ class EmbeddedWebIdeServer(
                     200 to JSONObject()
                         .put("assets", assetArr)
                         .put("aiParams", aiParams)
+                        .toString()
+                }
+
+                req.method == "POST" && req.path == "/api/auto-setup" -> {
+                    val defaultAccId = repository.ensureEnterpriseSeedData()
+                    val accounts = repository.getAccountsOnce()
+                    val targetAccId = if (accounts.any { it.id == settings.activeAccountId }) settings.activeAccountId else defaultAccId
+                    val projects = repository.getProjectsForAccountOnce(targetAccId)
+                    val workforce = repository.getWorkforceOnce(targetAccId)
+                    val ledger = repository.verifyCryptoAuditLedgerIntegrity()
+                    val summary = "AI Auto-Setup complete: ${projects.size} workspace(s), ${workforce.count { it.enabled }} active agent(s), SHA-256 ledger ${if (ledger.isIntact) "INTACT" else "CHECK"}, Web URL live at ${_state.value.loopbackUrl}."
+                    repository.logAudit("AUTO_SETUP", "OMA_AI", _state.value.loopbackUrl, "ALLOW", summary)
+                    200 to JSONObject()
+                        .put("ok", true)
+                        .put("accountId", targetAccId)
+                        .put("projectCount", projects.size)
+                        .put("activeAgents", workforce.count { it.enabled })
+                        .put("ledgerIntact", ledger.isIntact)
+                        .put("webUrl", _state.value.loopbackUrl)
+                        .put("summary", summary)
                         .toString()
                 }
 

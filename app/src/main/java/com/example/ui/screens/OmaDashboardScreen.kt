@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -26,14 +28,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -80,7 +85,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,6 +174,9 @@ fun OmaDashboardScreen(
     onResetNetworkEgress: () -> Unit,
     onEngageAirGapFromEgress: () -> Unit,
     onUpdateEgressAlertThreshold: (Long) -> Unit,
+    isAutoSetupRunning: Boolean,
+    onRunAiAutoSetup: () -> Unit,
+    onNotify: (String) -> Unit,
     onSendCommand: (String) -> Unit,
     onClearChat: () -> Unit,
     onSavePlatformWide: () -> Unit,
@@ -381,6 +392,9 @@ fun OmaDashboardScreen(
                         onResetNetworkEgress = onResetNetworkEgress,
                         onEngageAirGapFromEgress = onEngageAirGapFromEgress,
                         onUpdateEgressAlertThreshold = onUpdateEgressAlertThreshold,
+                        isAutoSetupRunning = isAutoSetupRunning,
+                        onRunAiAutoSetup = onRunAiAutoSetup,
+                        onNotify = onNotify,
                         onSavePlatformWide = onSavePlatformWide,
                         onClearCommandLogs = onClearCommandLogs,
                         onClearStatusLogs = onClearStatusLogs,
@@ -485,6 +499,9 @@ private fun OmaOverviewPane(
     onResetNetworkEgress: () -> Unit,
     onEngageAirGapFromEgress: () -> Unit,
     onUpdateEgressAlertThreshold: (Long) -> Unit,
+    isAutoSetupRunning: Boolean,
+    onRunAiAutoSetup: () -> Unit,
+    onNotify: (String) -> Unit,
     onSavePlatformWide: () -> Unit,
     onClearCommandLogs: () -> Unit,
     onClearStatusLogs: () -> Unit,
@@ -553,6 +570,99 @@ private fun OmaOverviewPane(
                                 Text("Audit", style = MaterialTheme.typography.labelMedium)
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Zero-Touch Instant Web URL & AI Self-Setup Card
+        item {
+            val context = LocalContext.current
+            val clipboard = LocalClipboardManager.current
+            SovereignCard(modifier = Modifier.fillMaxWidth().testTag("instant_web_url_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Instant Phone Web URL",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            StatusBeaconPill(
+                                label = if (webState.isRunning) "LIVE" else "STARTING",
+                                accentColor = if (webState.isRunning) SovereignEmerald else AmberSignal
+                            )
+                        }
+                        Text(
+                            text = if (webState.isRunning) {
+                                "${webState.loopbackUrl} · auto-authenticated for Chrome / Samsung Internet (no PC needed)"
+                            } else {
+                                "Tap AI Auto-Setup to launch your private on-device Web URL."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(webState.instantAccessUrl))
+                            onNotify("Copied auto-login Web URL: ${webState.loopbackUrl}")
+                        },
+                        enabled = webState.isRunning,
+                        modifier = Modifier.size(48.dp).testTag("copy_instant_web_url_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy instant Web URL",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (!webState.isRunning) {
+                                onRunAiAutoSetup()
+                            } else {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webState.instantAccessUrl)))
+                                }.onFailure {
+                                    onNotify("Open ${webState.loopbackUrl} in your phone browser")
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f).testTag("open_instant_web_app_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Web URL", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onRunAiAutoSetup,
+                        enabled = !isAutoSetupRunning,
+                        modifier = Modifier.weight(1f).testTag("run_ai_auto_setup_button")
+                    ) {
+                        if (isAutoSetupRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isAutoSetupRunning) "Setting Up…" else "AI Auto-Setup",
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
             }

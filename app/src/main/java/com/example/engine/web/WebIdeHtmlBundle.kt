@@ -100,6 +100,7 @@ object WebIdeHtmlBundle {
     <select id="accountSelect" style="width:auto;min-width:160px"></select>
     <select id="projectSelect" style="width:auto;min-width:170px"></select>
     <div class="spacer"></div>
+    <button id="autoSetupBtn" class="primary">AI Auto-Setup</button>
     <button id="tracesBtn" class="secondary">Thinking &amp; Traces</button>
     <button id="ghPushBtn" class="secondary">GitHub Push</button>
     <button id="saveFileBtn" class="primary">Save Code</button>
@@ -501,12 +502,49 @@ object WebIdeHtmlBundle {
     tracesDrawer.classList.add("hidden");
   });
 
+  document.getElementById("autoSetupBtn").addEventListener("click", async () => {
+    const btn = document.getElementById("autoSetupBtn");
+    btn.disabled = true;
+    btn.textContent = "Setting up...";
+    try {
+      const r = await api("/api/auto-setup", "POST", {});
+      await loadAccounts();
+      const note = document.createElement("div");
+      note.className = "msg";
+      const role = document.createElement("div");
+      role.className = "msg-role";
+      role.textContent = "OMA AI AUTO-SETUP";
+      const body = document.createElement("div");
+      body.textContent = r.summary || "Autonomous setup completed.";
+      note.appendChild(role);
+      note.appendChild(body);
+      chatThread.appendChild(note);
+      chatThread.scrollTop = chatThread.scrollHeight;
+    } catch (e) {
+      alert("Auto-Setup error: " + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "AI Auto-Setup";
+    }
+  });
+
   document.getElementById("unlockBtn").addEventListener("click", unlock);
   tokenInput.addEventListener("keydown", e => { if (e.key === "Enter") unlock(); });
   document.getElementById("refreshPrevBtn").addEventListener("click", refreshPreview);
   document.getElementById("lockBtn").addEventListener("click", () => { token = ""; tracesDrawer.classList.add("hidden"); appView.classList.add("hidden"); authView.classList.remove("hidden"); });
   accountSelect.addEventListener("change", async () => { activeAccountId = Number(accountSelect.value); activePath = null; await loadProjects(); });
   projectSelect.addEventListener("change", async () => { activeProjectId = Number(projectSelect.value); activePath = null; await Promise.all([loadChat(), loadFiles(), refreshPreview()]); });
+
+  // Zero-friction one-tap auto-unlock from #token= URL fragment (immediately scrubbed from address bar)
+  const rawHash = window.location.hash || "";
+  if (rawHash.startsWith("#token=")) {
+    const autoToken = decodeURIComponent(rawHash.slice(7)).trim();
+    try { window.history.replaceState(null, "", window.location.pathname); } catch (_) {}
+    if (autoToken) {
+      tokenInput.value = autoToken;
+      unlock();
+    }
+  }
 })();
 </script>
 </body>
